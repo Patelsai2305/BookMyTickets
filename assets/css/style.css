@@ -216,6 +216,48 @@ nav ul {
     border-color: var(--accent);
 }
 
+.movie-industry-filters {
+    padding: 1.25rem 5% 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.movie-industry-filter {
+    padding: 0.55rem 1.3rem;
+    background: var(--card-dark);
+    border: 1px solid var(--border-color);
+    border-radius: 30px;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.movie-industry-filter:hover,
+.movie-industry-filter.active {
+    background: var(--accent);
+    color: white;
+    border-color: var(--accent);
+}
+
+.movie-industry-filter:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 2px;
+}
+
+.industry-empty-message {
+    padding: 1.5rem 5%;
+    text-align: center;
+    color: var(--text-muted);
+}
+
+[data-movie-section] .movie-card[hidden] {
+    display: none !important;
+}
+
 /* Movie Cards & Grid */
 .section-title {
     padding: 2.5rem 5% 1rem;

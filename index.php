@@ -2,6 +2,22 @@
 require_once 'config/tmdb.php';
 $tmdb = new TMDB();
 
+function movieIndustry(array $movie): string {
+    $industry = strtolower(trim((string) ($movie['industry'] ?? $movie['movieIndustry'] ?? $movie['movie_industry'] ?? '')));
+    if (in_array($industry, ['hollywood', 'bollywood'], true)) {
+        return $industry;
+    }
+
+    $language = strtolower(trim((string) ($movie['original_language'] ?? $movie['originalLanguage'] ?? $movie['language'] ?? '')));
+    if (in_array($language, ['hi', 'hindi'], true)) {
+        return 'bollywood';
+    }
+    if (in_array($language, ['en', 'english'], true)) {
+        return 'hollywood';
+    }
+    return 'other';
+}
+
 $genreId = $_GET['genre'] ?? null;
 $searchQuery = $_GET['search'] ?? null;
 
@@ -109,32 +125,41 @@ include 'includes/header.php';
         <?php endforeach; ?>
     </div>
 
+    <div class="movie-industry-filters" role="group" aria-label="Filter movies by category">
+        <button type="button" class="movie-industry-filter active" data-industry-filter="all" aria-pressed="true">All Movies</button>
+        <button type="button" class="movie-industry-filter" data-industry-filter="hollywood" aria-pressed="false">Hollywood</button>
+        <button type="button" class="movie-industry-filter" data-industry-filter="bollywood" aria-pressed="false">Bollywood</button>
+    </div>
+
     <!-- Now Showing from Firestore 'Movies' collection (synced with the Android app) -->
-    <section class="movies-section" id="firestore-movies-section" style="display: none;">
+    <section class="movies-section" id="firestore-movies-section" data-movie-section data-managed-movies="true" style="display: none;">
         <div class="section-title"><h2>Now Playing <span style="font-size:0.75rem; color:var(--text-muted);">• Live from App</span></h2></div>
+        <p class="industry-empty-message" hidden></p>
         <div class="movie-grid" id="firestore-movies-grid"></div>
     </section>
 
-    <section class="movies-section" id="firestore-upcoming-section" style="display: none;">
+    <section class="movies-section" id="firestore-upcoming-section" data-movie-section data-managed-movies="true" style="display: none;">
         <div class="section-title"><h2>Upcoming Movies <span style="font-size:0.75rem; color:var(--text-muted);">• Live from App</span></h2></div>
+        <p class="industry-empty-message" hidden></p>
         <div class="movie-grid" id="firestore-upcoming-grid"></div>
     </section>
 
     <!-- Now Streaming Section (TMDB) -->
-    <section class="movies-section">
+    <section class="movies-section" data-movie-section>
         <div class="section-title">
             <h2><?= $searchQuery ? 'Search Results' : ($genreId ? 'Filtered Movies' : 'Now Streaming') ?></h2>
         </div>
 
         <?php if (empty($nowPlaying['results'])): ?>
             <div style="padding: 3rem 5%; text-align: center; color: var(--text-muted);">
-                <h3>No movies found matching your criteria.</h3>
+                <h3 data-industry-empty-state>No movies found matching your criteria.</h3>
                 <a href="index.php" class="btn btn-outline" style="margin-top: 1rem;">View All Movies</a>
             </div>
         <?php else: ?>
+            <p class="industry-empty-message" hidden></p>
             <div class="movie-grid">
                 <?php foreach (array_slice($nowPlaying['results'], 0, 12) as $movie): ?>
-                    <a href="movie_details.php?id=<?= $movie['id'] ?>" class="movie-card">
+                    <a href="movie_details.php?id=<?= $movie['id'] ?>" class="movie-card" data-industry="<?= htmlspecialchars(movieIndustry($movie), ENT_QUOTES, 'UTF-8') ?>">
                         <div class="poster-wrapper">
                             <img src="<?= $tmdb->getImageUrl($movie['poster_path']) ?>" alt="<?= htmlspecialchars($movie['title']) ?>" loading="lazy">
                         </div>
@@ -153,13 +178,14 @@ include 'includes/header.php';
 
     <!-- Upcoming Movies Section -->
     <?php if (!$searchQuery && !$genreId && !empty($upcoming['results'])): ?>
-        <section class="movies-section">
+        <section class="movies-section" data-movie-section>
             <div class="section-title">
                 <h2>Upcoming Movies</h2>
             </div>
+            <p class="industry-empty-message" hidden></p>
             <div class="movie-grid">
                 <?php foreach (array_slice($upcoming['results'], 0, 6) as $movie): ?>
-                    <a href="movie_details.php?id=<?= $movie['id'] ?>" class="movie-card">
+                    <a href="movie_details.php?id=<?= $movie['id'] ?>" class="movie-card" data-industry="<?= htmlspecialchars(movieIndustry($movie), ENT_QUOTES, 'UTF-8') ?>">
                         <div class="poster-wrapper">
                             <img src="<?= $tmdb->getImageUrl($movie['poster_path']) ?>" alt="<?= htmlspecialchars($movie['title']) ?>" loading="lazy">
                         </div>
@@ -176,12 +202,65 @@ include 'includes/header.php';
     <?php endif; ?>
 </main>
 
+<script>
+    (() => {
+        const buttons = [...document.querySelectorAll('[data-industry-filter]')];
+        let selectedIndustry = 'all';
+
+        function applyMovieIndustryFilter() {
+            buttons.forEach(button => {
+                const isActive = button.dataset.industryFilter === selectedIndustry;
+                button.classList.toggle('active', isActive);
+                button.setAttribute('aria-pressed', String(isActive));
+            });
+
+            document.querySelectorAll('[data-movie-section]').forEach(movieSection => {
+                const cards = [...movieSection.querySelectorAll('.movie-card')];
+                let visibleCount = 0;
+
+                cards.forEach(card => {
+                    const isVisible = selectedIndustry === 'all' || card.dataset.industry === selectedIndustry;
+                    card.hidden = !isVisible;
+                    if (isVisible) visibleCount += 1;
+                });
+
+                const emptyMessage = movieSection.querySelector('.industry-empty-message');
+                if (emptyMessage && cards.length) {
+                    emptyMessage.hidden = visibleCount > 0;
+                    const label = selectedIndustry === 'all' ? 'movies' : `${selectedIndustry[0].toUpperCase()}${selectedIndustry.slice(1)} movies`;
+                    emptyMessage.textContent = `No ${label} in this section.`;
+                }
+
+                if (movieSection.dataset.managedMovies === 'true') {
+                    movieSection.style.display = cards.length ? 'block' : 'none';
+                }
+            });
+
+            document.querySelectorAll('[data-industry-empty-state]').forEach(emptyState => {
+                emptyState.textContent = selectedIndustry === 'all'
+                    ? 'No movies found matching your criteria.'
+                    : `No ${selectedIndustry[0].toUpperCase()}${selectedIndustry.slice(1)} movies found matching your criteria.`;
+            });
+        }
+
+        buttons.forEach(button => {
+            button.addEventListener('click', () => {
+                selectedIndustry = button.dataset.industryFilter || 'all';
+                applyMovieIndustryFilter();
+            });
+        });
+
+        window.applyMovieIndustryFilter = applyMovieIndustryFilter;
+        applyMovieIndustryFilter();
+    })();
+</script>
+
 <?php include 'includes/footer.php'; ?>
 
 <script type="module">
     import { db, collection, getDocs, onSnapshot } from './assets/js/firebase-config.js';
     import { getHybridImageUrl } from './assets/js/image-utils.js';
-    import { normalizeMovie, isUpcomingMovie } from './assets/js/movie-model.js';
+    import { normalizeMovie, isUpcomingMovie, getMovieIndustry } from './assets/js/movie-model.js';
 
     // Firebase movie catalogue: Web + Android share Movies/movies.
     // Each collection is loaded independently so one failed/empty collection
@@ -212,6 +291,7 @@ include 'includes/header.php';
         });
         card.href = `movie_details.php?${detailsParams.toString()}`;
         card.className = 'movie-card';
+        card.dataset.industry = getMovieIndustry(movie);
 
         const posterWrapper = document.createElement('div');
         posterWrapper.className = 'poster-wrapper';
@@ -258,6 +338,7 @@ include 'includes/header.php';
         upcomingSection.style.display = upcomingMovies.length ? 'block' : 'none';
         upcomingGrid.innerHTML = '';
         upcomingMovies.forEach(m => upcomingGrid.appendChild(buildMovieCard(m)));
+        window.applyMovieIndustryFilter?.();
     }
 
     function mergeSnapshot(collectionName, snap) {

@@ -47,6 +47,14 @@
                     </select>
                 </div>
                 <div class="form-group">
+                    <label for="movie-industry">Movie Industry</label>
+                    <select id="movie-industry" class="form-input" required>
+                        <option value="" disabled selected>Select an industry</option>
+                        <option value="hollywood">Hollywood</option>
+                        <option value="bollywood">Bollywood</option>
+                    </select>
+                </div>
+                <div class="form-group">
                     <label for="movie-release-date">Release Date</label>
                     <input id="movie-release-date" type="date" class="form-input" required>
                 </div>
@@ -101,13 +109,14 @@
 
         <h2 class="section-heading"><i class="fa-solid fa-list"></i> Firebase Movies</h2>
         <div class="data-table-container">
-            <table class="data-table" style="min-width: 1100px;">
+            <table class="data-table" style="min-width: 1200px;">
                 <thead>
                     <tr>
                         <th>Poster</th>
                         <th>Title</th>
                         <th>Status</th>
                         <th>Release</th>
+                        <th>Industry</th>
                         <th>Category</th>
                         <th>Source</th>
                         <th>Edited By</th>
@@ -115,7 +124,7 @@
                     </tr>
                 </thead>
                 <tbody id="movies-body">
-                    <tr><td colspan="8"><div class="loading-cell">Loading movies...</div></td></tr>
+                    <tr><td colspan="9"><div class="loading-cell">Loading movies...</div></td></tr>
                 </tbody>
             </table>
         </div>
@@ -123,6 +132,7 @@
 
     <script type="module">
         import { auth, db, doc, getDoc, getDocs, setDoc, deleteDoc, collection, onSnapshot, onAuthStateChanged, serverTimestamp } from '../assets/js/firebase-config.js';
+        import { getMovieIndustry } from '../assets/js/movie-model.js';
 
         const tbody = document.getElementById('movies-body');
         const formStatus = document.getElementById('form-status');
@@ -179,6 +189,7 @@
             const title = data.title || data.name || 'Untitled Movie';
             const status = data.status || 'Now Showing';
             const releaseDate = data.release_date || data.releaseDate || '';
+            const industry = getMovieIndustry(data);
             const posterUrl = data.posterUrl || data.posterURL || data.poster_path || data.posterPath || data.poster || '';
             const backdropUrl = data.backdropUrl || data.backdropURL || data.backdrop_path || data.backdropPath || data.backdrop || '';
             const description = data.description || data.overview || '';
@@ -192,6 +203,7 @@
                 title,
                 name: title,
                 status,
+                industry,
                 category,
                 type: category,
                 upcoming: status === 'Upcoming',
@@ -244,7 +256,7 @@
             const movies = [...moviesById.values()].sort((a, b) => String(a.title).localeCompare(String(b.title)));
 
             if (!movies.length) {
-                tbody.innerHTML = '<tr><td colspan="6"><div class="empty-state"><i class="fa-solid fa-film"></i><p>No movies added yet.</p></div></td></tr>';
+                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-film"></i><p>No movies added yet.</p></div></td></tr>';
                 return;
             }
 
@@ -260,6 +272,7 @@
                     <td><strong>${movie.title || '—'}</strong></td>
                     <td><span class="badge ${movie.status === 'Upcoming' ? 'badge-warning' : 'badge-success'}">${movie.status || 'Now Showing'}</span></td>
                     <td>${movie.release_date || movie.releaseDate || '—'}</td>
+                    <td>${movie.industry === 'hollywood' ? 'Hollywood' : movie.industry === 'bollywood' ? 'Bollywood' : 'Other'}</td>
                     <td>${movie.category || '—'}</td>
                     <td>${sourceLabel}</td>
                     <td>${editorLabel}</td>
@@ -325,6 +338,8 @@
                 title,
                 name: title,
                 status,
+                industry: payload.industry,
+                movieIndustry: payload.industry,
                 category: payload.category || 'General',
                 type: payload.category || 'General',
                 upcoming: status === 'Upcoming',
@@ -367,6 +382,7 @@
             const form = {
                 title: document.getElementById('movie-title').value.trim(),
                 status: document.getElementById('movie-status').value,
+                industry: document.getElementById('movie-industry').value,
                 releaseDate: document.getElementById('movie-release-date').value,
                 category: document.getElementById('movie-category').value.trim(),
                 runtime: document.getElementById('movie-runtime').value,
@@ -377,9 +393,9 @@
                 backdrop: document.getElementById('movie-backdrop').value.trim()
             };
 
-            if (!form.title || !form.releaseDate) {
+            if (!form.title || !form.releaseDate || !form.industry) {
                 formStatus.style.color = '#e50914';
-                formStatus.innerText = 'Please enter the movie title and release date.';
+                formStatus.innerText = 'Please enter the movie title, industry, and release date.';
                 return;
             }
 
@@ -390,6 +406,7 @@
                 formStatus.innerText = '✓ Movie saved to Firebase. The website and app will sync it automatically.';
                 document.getElementById('movie-form').reset();
                 document.getElementById('movie-status').value = 'Now Showing';
+                document.getElementById('movie-industry').value = '';
             } catch (error) {
                 formStatus.style.color = '#e50914';
                 formStatus.innerText = 'Save failed: ' + error.message;
