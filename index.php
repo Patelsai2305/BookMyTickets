@@ -125,10 +125,10 @@ include 'includes/header.php';
         <?php endforeach; ?>
     </div>
 
-    <div class="movie-industry-filters" role="group" aria-label="Filter movies by category">
-        <button type="button" class="movie-industry-filter active" data-industry-filter="all" aria-pressed="true">All Movies</button>
-        <button type="button" class="movie-industry-filter" data-industry-filter="hollywood" aria-pressed="false">Hollywood</button>
-        <button type="button" class="movie-industry-filter" data-industry-filter="bollywood" aria-pressed="false">Bollywood</button>
+    <div class="genre-container movie-industry-filters" role="group" aria-label="Filter movies by category">
+        <button type="button" class="genre-chip movie-industry-filter active" data-industry-filter="all" aria-pressed="true">All Movies</button>
+        <button type="button" class="genre-chip movie-industry-filter" data-industry-filter="hollywood" aria-pressed="false">Hollywood</button>
+        <button type="button" class="genre-chip movie-industry-filter" data-industry-filter="bollywood" aria-pressed="false">Bollywood</button>
     </div>
 
     <!-- Now Showing from Firestore 'Movies' collection (synced with the Android app) -->

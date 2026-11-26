@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 
 const page = readFileSync(new URL('../index.php', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const header = readFileSync(new URL('../includes/header.php', import.meta.url), 'utf8');
 const scriptStart = page.indexOf('<script>\n    (() => {');
 assert.notEqual(scriptStart, -1, 'the standalone movie filter script should exist');
 const scriptBodyStart = page.indexOf('\n', scriptStart) + 1;
@@ -14,6 +15,12 @@ test('the page provides exactly the three requested category buttons', () => {
     const labels = [...page.matchAll(/data-industry-filter="[^"]+"[^>]*>([^<]+)<\/button>/g)]
         .map(match => match[1].trim());
     assert.deepEqual(labels, ['All Movies', 'Hollywood', 'Bollywood']);
+});
+
+test('category buttons reuse genre-pill styling and reload the updated stylesheet', () => {
+    assert.match(page, /class="genre-container movie-industry-filters"/);
+    assert.equal((page.match(/class="genre-chip movie-industry-filter/g) || []).length, 3);
+    assert.match(header, /style\.css\?v=1\.2/);
 });
 
 function makeButton(industry) {

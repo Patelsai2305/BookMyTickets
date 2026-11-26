@@ -220,6 +220,7 @@ nav ul {
     padding: 1.25rem 5% 0;
     display: flex;
     flex-wrap: wrap;
+    overflow: visible;
     gap: 0.75rem;
 }
 
