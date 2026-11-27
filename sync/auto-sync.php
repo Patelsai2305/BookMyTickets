@@ -98,7 +98,10 @@ try {
         error_log('BookMyTicket sync launcher failed: ' . trim((string) $stderr . ' ' . (string) $stdout));
         bmtSyncResponse(503, ['ok' => false, 'message' => 'The sync worker could not start. Check the local worker setup.']);
     }
-    bmtSyncResponse(202, ['ok' => true, 'message' => 'The local Firebase and MySQL sync worker is running.']);
+    bmtSyncResponse(202, [
+        'ok' => true,
+        'message' => 'Worker start/check was accepted. Waiting for the live sync status and report below.',
+    ]);
 } catch (Throwable $error) {
     error_log('BookMyTicket sync launcher error: ' . $error->getMessage());
     bmtSyncResponse(503, ['ok' => false, 'message' => 'The sync worker could not start. Check the local worker setup.']);

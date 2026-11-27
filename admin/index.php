@@ -19,6 +19,7 @@
                 <li><a href="showtimes.php"><i class="fa-solid fa-film"></i> Showtimes</a></li>
                 <li><a href="theatres.php"><i class="fa-solid fa-location-dot"></i> Theatres</a></li>
                 <li><a href="users.php"><i class="fa-solid fa-users"></i> Users</a></li>
+                <li><a href="sql-sync.php"><i class="fa-solid fa-database"></i> SQL Sync</a></li>
                 <li><a href="../index.php"><i class="fa-solid fa-house"></i> View Website</a></li>
             </ul>
         </nav>
@@ -30,6 +31,9 @@
                 <h1><i class="fa-solid fa-gauge-high"></i> Dashboard</h1>
                 <p class="admin-subtitle">Real-time statistics overview</p>
             </div>
+            <a class="btn btn-primary" href="sql-sync.php" aria-label="Open SQL Sync dashboard">
+                <i class="fa-solid fa-database"></i> SQL Sync
+            </a>
         </div>
 
         <div class="finance-hero">

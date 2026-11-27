@@ -57,6 +57,19 @@ CREATE TABLE IF NOT EXISTS `sync_outbox` (
   KEY `idx_sync_outbox_document` (`document_key`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `sync_activity` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `run_id` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+  `direction` VARCHAR(32) NOT NULL,
+  `result` VARCHAR(24) NOT NULL,
+  `document_path` TEXT DEFAULT NULL,
+  `details` TEXT DEFAULT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_sync_activity_created` (`created_at`),
+  KEY `idx_sync_activity_run` (`run_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 ALTER TABLE `sync_outbox`
   MODIFY `status` ENUM('pending', 'synced', 'conflict', 'blocked', 'error') NOT NULL DEFAULT 'pending';
 
@@ -204,10 +217,15 @@ SELECT
                 JSON_UNQUOTE(JSON_EXTRACT(`document_data`, '$.totalAmount')), '0') AS DECIMAL(12,2)) AS `total_price`,
   UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(`document_data`, '$.status')),
                  JSON_UNQUOTE(JSON_EXTRACT(`document_data`, '$.paymentStatus')), 'CONFIRMED')) AS `status`,
+  CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(`document_data`, '$.createdAt')), 'null') AS UNSIGNED) AS `booking_created_at_ms`,
+  FROM_UNIXTIME(
+    CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(`document_data`, '$.createdAt')), 'null') AS DECIMAL(20,3)) / 1000
+  ) AS `booking_created_at`,
   `firebase_update_time`,
   `updated_at`
 FROM `sync_documents`
-WHERE `collection_path` IN ('bookingticket_app_web', 'Bookings') AND `is_deleted` = 0;
+WHERE `collection_path` IN ('bookingticket_app_web', 'Bookings') AND `is_deleted` = 0
+ORDER BY `booking_created_at_ms` DESC, `updated_at` DESC;
 
 CREATE OR REPLACE VIEW `sql_theatres` AS
 SELECT

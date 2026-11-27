@@ -13,11 +13,38 @@ function h(mixed $value): string
     return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function syncActivityLabel(string $result): string
+{
+    return match ($result) {
+        'added' => 'Added to MySQL',
+        'updated' => 'Updated in MySQL',
+        'deleted' => 'Marked deleted',
+        'synced' => 'Sent to Firebase',
+        'conflict' => 'Conflict',
+        'blocked' => 'Protected',
+        'error' => 'Error',
+        'summary' => 'Run summary',
+        default => ucfirst($result),
+    };
+}
+
+function syncDirectionLabel(string $direction): string
+{
+    return match ($direction) {
+        'firebase_to_sql' => 'Firebase to MySQL',
+        'sql_to_firebase' => 'MySQL to Firebase',
+        'system' => 'Sync report',
+        default => ucfirst(str_replace('_', ' ', $direction)),
+    };
+}
+
 $pdo = null;
 $connectionError = null;
 $saveMessage = null;
 $saveError = null;
 $state = null;
+$activity = [];
+$activityWarning = null;
 $collections = [];
 $bookings = [];
 $users = [];
@@ -53,6 +80,20 @@ try {
     }
 
     $state = $pdo->query('SELECT * FROM sync_state WHERE id = 1')->fetch() ?: null;
+    try {
+        $activity = $pdo->query(
+            'SELECT id, run_id, direction, result, document_path, details, created_at
+             FROM sync_activity
+             ORDER BY id DESC
+             LIMIT 40'
+        )->fetchAll();
+    } catch (PDOException $error) {
+        $sqlState = (string) ($error->errorInfo[0] ?? $error->getCode());
+        if ($sqlState !== '42S02') {
+            throw $error;
+        }
+        $activityWarning = 'Activity history is not set up yet. Click Start Sync Worker once to create it.';
+    }
     $collections = $pdo->query(
         'SELECT collection_path, COUNT(*) AS total_documents,
                 SUM(is_deleted = 0) AS active_documents,
@@ -122,6 +163,7 @@ $blockedCount = $blockedCount ?? 0;
     <title>SQL Sync - BookMyTicket</title>
     <link rel="stylesheet" href="../assets/css/style.css?v=1.5">
     <link rel="stylesheet" href="../assets/css/admin.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         .sql-sync-wrap { max-width: 1500px; }
         .sync-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
@@ -163,7 +205,7 @@ $blockedCount = $blockedCount ?? 0;
                 <h1><i class="fa-solid fa-database"></i> MySQL Sync</h1>
                 <p class="admin-subtitle">A real SQL view of the Firestore documents mirrored by this XAMPP installation.</p>
             </div>
-            <button class="btn btn-primary" id="sync-now" type="button"><i class="fa-solid fa-arrows-rotate"></i> Start / Check Sync</button>
+            <button class="btn btn-primary" id="sync-now" type="button"><i class="fa-solid fa-arrows-rotate"></i> Start Sync Worker</button>
         </div>
 
         <div id="sync-message" role="status"></div>
@@ -175,21 +217,49 @@ $blockedCount = $blockedCount ?? 0;
             </div>
         <?php else: ?>
             <section class="sync-cards">
-                <div class="sync-card"><small>Worker status</small><strong><?= h($state['status'] ?? 'idle') ?></strong></div>
+                <div class="sync-card"><small>Worker status</small><strong id="sync-worker-status"><?= h($state['status'] ?? 'idle') ?></strong></div>
                 <div class="sync-card"><small>Documents in last scan</small><strong><?= h($state['documents_seen'] ?? 0) ?></strong></div>
                 <div class="sync-card"><small>Auth users in last scan</small><strong><?= h($state['auth_users_seen'] ?? 0) ?></strong></div>
-                <div class="sync-card"><small>SQL changes waiting</small><strong><?= h($pendingCount) ?></strong></div>
-                <div class="sync-card"><small>Conflicts kept from Firebase</small><strong><?= h($conflictCount) ?></strong></div>
-                <div class="sync-card"><small>Protected SQL edits</small><strong><?= h($blockedCount) ?></strong></div>
-                <div class="sync-card"><small>Last successful sync</small><strong style="font-size: .95rem;"><?= h($state['last_success_at'] ?? 'Never') ?></strong></div>
+                <div class="sync-card"><small>SQL changes waiting</small><strong id="sync-pending-count"><?= h($pendingCount) ?></strong></div>
+                <div class="sync-card"><small>Conflicts kept from Firebase</small><strong id="sync-conflict-count"><?= h($conflictCount) ?></strong></div>
+                <div class="sync-card"><small>Protected SQL edits</small><strong id="sync-blocked-count"><?= h($blockedCount) ?></strong></div>
+                <div class="sync-card"><small>Last successful sync</small><strong id="sync-last-success" style="font-size: .95rem;"><?= h($state['last_success_at'] ?? 'Never') ?></strong></div>
             </section>
 
-            <?php if (!empty($state['last_error'])): ?>
-                <div class="alert alert-warning"><strong>Last sync note:</strong><br><?= nl2br(h($state['last_error'])) ?></div>
-            <?php endif; ?>
+            <div class="alert alert-warning" id="sync-state-error" <?= empty($state['last_error']) ? 'hidden' : '' ?>>
+                <strong>Last sync error:</strong><br><span id="sync-state-error-text"><?= nl2br(h($state['last_error'] ?? '')) ?></span>
+            </div>
             <?php if (!empty($state['auth_sync_error'])): ?>
                 <div class="alert alert-warning"><strong>Firebase Auth metadata note:</strong><br><?= nl2br(h($state['auth_sync_error'])) ?></div>
             <?php endif; ?>
+
+            <section class="sync-panel">
+                <h2 class="section-heading">Recent sync activity</h2>
+                <p class="sync-note">Each row shows what changed, which direction it moved, and why an item was blocked or conflicted. Up to 5,000 recent events are kept, for no longer than 30 days.</p>
+                <?php if ($activityWarning !== null): ?>
+                    <p class="sync-note" id="sync-activity-warning"><?= h($activityWarning) ?></p>
+                <?php else: ?>
+                    <p class="sync-note" id="sync-activity-warning" hidden></p>
+                <?php endif; ?>
+                <div class="sync-scroll">
+                    <table class="sync-table">
+                        <thead><tr><th>Time</th><th>Outcome</th><th>Direction</th><th>Record</th><th>Details</th></tr></thead>
+                        <tbody id="sync-activity-rows">
+                        <?php if (!$activity): ?>
+                            <tr><td colspan="5" class="sync-note">No sync activity recorded yet. Start the worker to create the first report.</td></tr>
+                        <?php else: foreach ($activity as $item): ?>
+                            <tr>
+                                <td><?= h($item['created_at']) ?></td>
+                                <td><?= h(syncActivityLabel((string) $item['result'])) ?></td>
+                                <td><?= h(syncDirectionLabel((string) $item['direction'])) ?></td>
+                                <td class="sync-code"><?= h($item['document_path'] ?? '—') ?></td>
+                                <td><?= h($item['details'] ?? '') ?></td>
+                            </tr>
+                        <?php endforeach; endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
 
             <section class="sync-panel">
                 <h2 class="section-heading">Firebase Auth user report</h2>
@@ -303,8 +373,136 @@ $blockedCount = $blockedCount ?? 0;
 
     <script>
         const syncMessage = document.getElementById('sync-message');
+        let currentSyncState = null;
+        let currentActivityReady = false;
+        let startRequestedAt = null;
+        let startRequestBaseline = null;
+        let workerWasAlreadyWatching = false;
+        const resultLabels = {
+            added: 'Added to MySQL',
+            updated: 'Updated in MySQL',
+            deleted: 'Marked deleted',
+            synced: 'Sent to Firebase',
+            conflict: 'Conflict',
+            blocked: 'Protected',
+            error: 'Error',
+            summary: 'Run summary'
+        };
+        const directionLabels = {
+            firebase_to_sql: 'Firebase to MySQL',
+            sql_to_firebase: 'MySQL to Firebase',
+            system: 'Sync report'
+        };
+
+        function renderActivity(items) {
+            const body = document.getElementById('sync-activity-rows');
+            if (!body) return;
+            body.replaceChildren();
+            if (!items.length) {
+                const row = body.insertRow();
+                const cell = row.insertCell();
+                cell.colSpan = 5;
+                cell.className = 'sync-note';
+                cell.textContent = 'No sync activity recorded yet. Start the worker to create the first report.';
+                return;
+            }
+            for (const item of items) {
+                const row = body.insertRow();
+                const values = [
+                    item.created_at,
+                    resultLabels[item.result] || item.result,
+                    directionLabels[item.direction] || item.direction,
+                    item.document_path || '—',
+                    item.details || ''
+                ];
+                values.forEach((value, index) => {
+                    const cell = row.insertCell();
+                    cell.textContent = value || '';
+                    if (index === 3) cell.className = 'sync-code';
+                });
+            }
+        }
+
+        async function refreshSyncStatus() {
+            try {
+                const response = await fetch('../sync/status.php', {
+                    credentials: 'same-origin',
+                    cache: 'no-store'
+                });
+                const result = await response.json();
+                if (!response.ok || !result.ok) {
+                    throw new Error(result.message || 'Could not read the sync status.');
+                }
+                if (syncMessage && syncMessage.dataset.error === 'true') {
+                    syncMessage.dataset.error = 'false';
+                    syncMessage.textContent = '';
+                }
+                const state = result.state || {};
+                const metrics = result.metrics || {};
+                currentSyncState = state;
+                currentActivityReady = result.activity_ready;
+                document.getElementById('sync-worker-status').textContent = state.status || 'unknown';
+                document.getElementById('sync-pending-count').textContent = metrics.pending ?? 0;
+                document.getElementById('sync-conflict-count').textContent = metrics.conflicts ?? 0;
+                document.getElementById('sync-blocked-count').textContent = metrics.blocked ?? 0;
+                document.getElementById('sync-last-success').textContent = state.last_success_at || 'Never';
+                const errorPanel = document.getElementById('sync-state-error');
+                const errorText = state.last_error || '';
+                errorPanel.hidden = !errorText;
+                document.getElementById('sync-state-error-text').textContent = errorText;
+                renderActivity(result.activity || []);
+                const warning = document.getElementById('sync-activity-warning');
+                warning.hidden = result.activity_ready;
+                warning.textContent = result.activity_message || '';
+                if (syncMessage) {
+                    if (startRequestedAt !== null) {
+                        const startedNewWorker = state.last_started_at
+                            && state.last_started_at !== startRequestBaseline;
+                        if (state.status === 'running') {
+                            syncMessage.textContent = 'Worker started. The initial Firebase and MySQL scan is in progress…';
+                        } else if (state.status === 'watching' && result.activity_ready && startedNewWorker) {
+                            syncMessage.textContent = 'Initial sync completed. The worker is watching for changes; see Recent sync activity below.';
+                            startRequestedAt = null;
+                        } else if (state.status === 'watching' && result.activity_ready && workerWasAlreadyWatching) {
+                            syncMessage.textContent = 'Worker is already running and watching for changes; see Recent sync activity below.';
+                            startRequestedAt = null;
+                        } else if (state.status === 'error') {
+                            syncMessage.textContent = 'Worker reported an error. See the error details and Recent sync activity below.';
+                        } else if (Date.now() - startRequestedAt > 120000) {
+                            syncMessage.textContent = 'The worker did not report a completed sync within two minutes. Check its setup and error details below.';
+                            startRequestedAt = null;
+                        } else {
+                            syncMessage.textContent = result.activity_ready
+                                ? 'Worker start accepted. Waiting for the live sync status…'
+                                : 'Updating the older worker so it can write sync activity…';
+                        }
+                    } else if (!result.activity_ready) {
+                        syncMessage.textContent = 'Activity reporting is not initialized. Click Start Sync Worker to start or update the worker.';
+                    } else if (state.status === 'watching') {
+                        syncMessage.textContent = 'Worker is running and watching for changes. Recent results are shown below.';
+                    } else if (state.status === 'running') {
+                        syncMessage.textContent = 'The initial sync is running. Results will appear below when it completes.';
+                    } else if (state.status === 'error') {
+                        syncMessage.textContent = 'The worker reported an error. Read the message below and recent activity.';
+                    } else {
+                        syncMessage.textContent = 'Worker is idle. Click Start Sync Worker to synchronize Firebase and MySQL.';
+                    }
+                }
+            } catch (error) {
+                if (syncMessage) {
+                    syncMessage.dataset.error = 'true';
+                    syncMessage.textContent = error.message || 'Could not read the local sync status.';
+                }
+            }
+        }
+
         async function requestSync() {
-            if (syncMessage) syncMessage.textContent = 'Checking the local sync worker…';
+            const button = document.getElementById('sync-now');
+            button.disabled = true;
+            startRequestedAt = Date.now();
+            startRequestBaseline = currentSyncState?.last_started_at || null;
+            workerWasAlreadyWatching = currentSyncState?.status === 'watching' && currentActivityReady;
+            if (syncMessage) syncMessage.textContent = 'Requesting the local sync worker…';
             try {
                 const response = await fetch('../sync/auto-sync.php', {
                     method: 'POST',
@@ -312,13 +510,24 @@ $blockedCount = $blockedCount ?? 0;
                     credentials: 'same-origin'
                 });
                 const result = await response.json();
-                if (syncMessage) syncMessage.textContent = result.message || 'Sync request sent.';
+                if (!response.ok || !result.ok) {
+                    throw new Error(result.message || 'The sync worker could not start.');
+                }
+                if (syncMessage) {
+                    syncMessage.dataset.error = 'false';
+                    syncMessage.textContent = result.message || 'Worker start/check accepted; waiting for its live status.';
+                }
+                await refreshSyncStatus();
             } catch (error) {
-                if (syncMessage) syncMessage.textContent = 'Could not contact the local sync launcher.';
+                if (syncMessage) syncMessage.textContent = error.message || 'Could not contact the local sync launcher.';
+            } finally {
+                button.disabled = false;
             }
         }
+
         document.getElementById('sync-now')?.addEventListener('click', requestSync);
-        requestSync();
+        refreshSyncStatus();
+        window.setInterval(refreshSyncStatus, 5000);
     </script>
     <script type="module" src="../assets/js/site-notice.js?v=2"></script>
 </body>

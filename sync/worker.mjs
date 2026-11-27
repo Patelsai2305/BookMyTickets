@@ -13,6 +13,8 @@ const isOneShot = process.argv.includes('--once');
 const isWatchMode = process.argv.includes('--watch') || !isOneShot;
 const pidFile = path.join(here, '.worker.pid');
 const lockFile = path.join(here, '.worker.lock');
+const workerVersionFile = path.join(here, '.worker-reporting-version');
+const workerReportingVersion = 'sync-reporting-v2';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function loadEnvFile() {
@@ -163,10 +165,77 @@ async function setSyncState(pool, fields) {
   }
 }
 
-async function saveFirebaseDocument(connection, snapshot, runId = null) {
+async function ensureSyncActivityTable(pool) {
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS sync_activity (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+      direction VARCHAR(32) NOT NULL,
+      result VARCHAR(24) NOT NULL,
+      document_path TEXT DEFAULT NULL,
+      details TEXT DEFAULT NULL,
+      created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+      PRIMARY KEY (id),
+      KEY idx_sync_activity_created (created_at),
+      KEY idx_sync_activity_run (run_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+  );
+}
+
+async function insertSyncActivity(connection, direction, result, documentPath = null, details = null, runId = null) {
+  const detailText = details === null || details === undefined
+    ? null
+    : typeof details === 'string' ? details : JSON.stringify(details);
+  await connection.execute(
+    `INSERT INTO sync_activity (run_id, direction, result, document_path, details)
+     VALUES (?, ?, ?, ?, ?)`,
+    [runId, direction, result, documentPath, detailText]
+  );
+}
+
+async function logSyncActivity(pool, direction, result, documentPath = null, details = null, runId = null) {
+  const connection = await pool.getConnection();
+  try {
+    await insertSyncActivity(connection, direction, result, documentPath, details, runId);
+  } finally {
+    connection.release();
+  }
+}
+
+async function pruneSyncActivity(pool) {
+  await pool.query(
+    `DELETE FROM sync_activity
+     WHERE created_at < UTC_TIMESTAMP() - INTERVAL 30 DAY
+        OR id < (
+          SELECT oldest_retained_id
+          FROM (
+            SELECT MIN(id) AS oldest_retained_id
+            FROM (
+              SELECT id FROM sync_activity ORDER BY id DESC LIMIT 5000
+            ) AS recent_activity
+          ) AS retained_activity
+        )`
+  );
+}
+
+async function saveFirebaseDocument(connection, snapshot, runId = null, direction = 'firebase_to_sql', resultOverride = null) {
   const documentPath = snapshot.ref.path;
   const identity = documentIdentity(documentPath);
   const payload = JSON.stringify(encodeValue(snapshot.data() || {}));
+  const updateTime = versionOf(snapshot);
+  const [existingRows] = await connection.execute(
+    'SELECT document_data, firebase_update_time, is_deleted FROM sync_documents WHERE document_key = ? LIMIT 1',
+    [identity.key]
+  );
+  const existing = existingRows[0];
+  const result = resultOverride || (
+    !existing || Number(existing.is_deleted) === 1
+      ? 'added'
+      : existing.firebase_update_time !== updateTime || existing.document_data !== payload
+        ? 'updated'
+        : 'unchanged'
+  );
+
   await connection.execute(
     `INSERT INTO sync_documents
       (document_key, document_path, collection_path, document_id, document_data,
@@ -180,8 +249,18 @@ async function saveFirebaseDocument(connection, snapshot, runId = null) {
        firebase_update_time = VALUES(firebase_update_time),
        last_seen_run_id = COALESCE(VALUES(last_seen_run_id), last_seen_run_id),
        is_deleted = 0`,
-    [identity.key, documentPath, identity.collectionPath, identity.documentId, payload, versionOf(snapshot), runId]
+    [identity.key, documentPath, identity.collectionPath, identity.documentId, payload, updateTime, runId]
   );
+
+  if (result !== 'unchanged') {
+    const details = result === 'sent'
+      ? 'SQL change was applied in Firebase and the current Firebase copy was saved to MySQL.'
+      : result === 'added'
+        ? 'New Firebase document copied to MySQL.'
+        : 'Firebase document changes copied to MySQL.';
+    await insertSyncActivity(connection, direction, result, documentPath, details, runId);
+  }
+  return result;
 }
 
 function sqlDate(value) {
@@ -251,8 +330,21 @@ async function syncFirebaseAuthUsers(connection, auth, runId) {
   }
 }
 
-async function markFirebaseDeleted(connection, documentPath, runId = null) {
+async function markFirebaseDeleted(
+  connection,
+  documentPath,
+  runId = null,
+  direction = 'firebase_to_sql',
+  result = 'deleted',
+  details = 'Firebase document was removed and marked deleted in MySQL.'
+) {
   const { key } = documentIdentity(documentPath);
+  const [existingRows] = await connection.execute(
+    'SELECT is_deleted FROM sync_documents WHERE document_key = ? LIMIT 1',
+    [key]
+  );
+  if (!existingRows.length || Number(existingRows[0].is_deleted) === 1) return false;
+
   await connection.execute(
     `UPDATE sync_documents
      SET is_deleted = 1, firebase_update_time = NULL,
@@ -260,6 +352,10 @@ async function markFirebaseDeleted(connection, documentPath, runId = null) {
      WHERE document_key = ?`,
     [runId, key]
   );
+  if (result !== 'unchanged') {
+    await insertSyncActivity(connection, direction, result, documentPath, details, runId);
+  }
+  return true;
 }
 
 async function processOutbox(pool, firestore, limit = 100) {
@@ -283,12 +379,13 @@ async function processOutbox(pool, firestore, limit = 100) {
   let applied = 0;
   let conflicts = 0;
   let blocked = 0;
+  let errors = 0;
   for (const row of rows) {
     const documentRef = firestore.doc(row.document_path);
     try {
       if (!isSqlWriteAllowed(row.document_path)) {
         await refreshFromFirebase(pool, documentRef);
-        await finishOutbox(pool, row.id, 'blocked', 'SQL write-back is disabled for this collection; the Firestore copy was kept.');
+        await finishOutbox(pool, row, 'blocked', 'SQL write-back is disabled for this collection; the Firebase copy was kept.');
         blocked += 1;
         continue;
       }
@@ -297,7 +394,7 @@ async function processOutbox(pool, firestore, limit = 100) {
         const current = await documentRef.get();
         if (current.exists && versionOf(current) !== (row.base_update_time || null)) {
           await refreshFromFirebase(pool, documentRef);
-          await finishOutbox(pool, row.id, 'conflict', 'Firebase changed after the SQL copy was last synced; Firebase version kept.');
+          await finishOutbox(pool, row, 'conflict', 'Firebase changed after the SQL copy was last synced; Firebase version kept.');
           conflicts += 1;
           continue;
         }
@@ -312,11 +409,18 @@ async function processOutbox(pool, firestore, limit = 100) {
         const sqlConnection = await pool.getConnection();
         try {
           await sqlConnection.query("SET @bmt_sync_origin = 'firebase'");
-          await markFirebaseDeleted(sqlConnection, row.document_path);
+          await markFirebaseDeleted(
+            sqlConnection,
+            row.document_path,
+            null,
+            'sql_to_firebase',
+            'unchanged',
+            'The SQL delete was applied in Firebase.'
+          );
         } finally {
           sqlConnection.release();
         }
-        await finishOutbox(pool, row.id, 'synced', null);
+        await finishOutbox(pool, row, 'synced', null);
         applied += 1;
         continue;
       }
@@ -333,25 +437,26 @@ async function processOutbox(pool, firestore, limit = 100) {
       const sqlConnection = await pool.getConnection();
       try {
         await sqlConnection.query("SET @bmt_sync_origin = 'firebase'");
-        if (updated.exists) await saveFirebaseDocument(sqlConnection, updated);
+        if (updated.exists) await saveFirebaseDocument(sqlConnection, updated, null, 'sql_to_firebase', 'unchanged');
       } finally {
         sqlConnection.release();
       }
-      await finishOutbox(pool, row.id, 'synced', null);
+      await finishOutbox(pool, row, 'synced', null);
       applied += 1;
     } catch (error) {
       if (error instanceof SyncConflictError || error?.code === 'BMT_SYNC_CONFLICT') {
         await refreshFromFirebase(pool, documentRef);
-        await finishOutbox(pool, row.id, 'conflict', 'Firebase changed after the SQL copy was last synced; Firebase version kept.');
+        await finishOutbox(pool, row, 'conflict', 'Firebase changed after the SQL copy was last synced; Firebase version kept.');
         conflicts += 1;
       } else {
-        await finishOutbox(pool, row.id, 'error', error?.message || String(error), true);
+        await finishOutbox(pool, row, 'error', error?.message || String(error), true);
+        errors += 1;
         log(`Could not send SQL change ${row.id} to Firebase:`, error?.message || String(error));
       }
     }
   }
 
-  return { applied, conflicts, blocked, found: rows.length };
+  return { applied, conflicts, blocked, errors, found: rows.length };
 }
 
 class SyncConflictError extends Error {
@@ -361,7 +466,7 @@ class SyncConflictError extends Error {
   }
 }
 
-async function finishOutbox(pool, id, status, error, retry = false) {
+async function finishOutbox(pool, row, status, error, retry = false) {
   const connection = await pool.getConnection();
   try {
     await connection.execute(
@@ -369,10 +474,18 @@ async function finishOutbox(pool, id, status, error, retry = false) {
        SET status = ?, last_error = ?, attempts = attempts + ?,
            processed_at = ${retry ? 'NULL' : 'CURRENT_TIMESTAMP(6)'}
        WHERE id = ?`,
-      [status, error, retry ? 1 : 0, id]
+      [status, error, retry ? 1 : 0, row.id]
     );
   } finally {
     connection.release();
+  }
+
+  if (status !== 'error' || Number(row.attempts) === 0 || Number(row.attempts) % 5 === 0) {
+    const operation = row.operation === 'delete' ? 'delete' : 'create/update';
+    const details = status === 'synced'
+      ? `SQL ${operation} was sent to Firebase successfully.`
+      : error || `SQL ${operation} could not be sent to Firebase.`;
+    await logSyncActivity(pool, 'sql_to_firebase', status, row.document_path, details);
   }
 }
 
@@ -392,6 +505,7 @@ async function fullReconcile(pool, firestore, auth) {
   const runId = crypto.randomUUID();
   const connection = await pool.getConnection();
   let documentsSeen = 0;
+  const documentResults = { added: 0, updated: 0, unchanged: 0, deleted: 0 };
   try {
     await connection.query("SET @bmt_sync_origin = 'firebase'");
 
@@ -399,7 +513,8 @@ async function fullReconcile(pool, firestore, auth) {
       if (depth > 20) throw new Error(`Firestore collection nesting exceeds 20 levels at ${collectionRef.path}`);
       const snapshot = await collectionRef.get();
       for (const document of snapshot.docs) {
-        await saveFirebaseDocument(connection, document, runId);
+        const result = await saveFirebaseDocument(connection, document, runId);
+        documentResults[result] += 1;
         documentsSeen += 1;
       }
       for (const document of snapshot.docs) {
@@ -417,20 +532,35 @@ async function fullReconcile(pool, firestore, auth) {
 
     const authResult = await syncFirebaseAuthUsers(connection, auth, runId);
 
-    await connection.execute(
-      `UPDATE sync_documents d
-       SET d.is_deleted = 1, d.firebase_update_time = NULL, d.last_seen_run_id = ?
+    const [staleDocuments] = await connection.execute(
+      `SELECT d.document_path
+       FROM sync_documents d
        WHERE d.is_deleted = 0
          AND (d.last_seen_run_id IS NULL OR d.last_seen_run_id <> ?)
          AND NOT EXISTS (
            SELECT 1 FROM sync_outbox o
            WHERE o.document_key = d.document_key AND o.status IN ('pending', 'error')
          )`,
-      [runId, runId]
+      [runId]
     );
+    for (const document of staleDocuments) {
+      const deleted = await markFirebaseDeleted(
+        connection,
+        document.document_path,
+        runId,
+        'firebase_to_sql',
+        'deleted',
+        'Document was not found in the latest Firebase scan and was marked deleted in MySQL.'
+      );
+      if (deleted) documentResults.deleted += 1;
+    }
+
+    await pruneSyncActivity(pool);
 
     return {
+      runId,
       documentsSeen,
+      documentResults,
       authUsersSeen: authResult.count,
       authSyncError: authResult.error,
     };
@@ -439,12 +569,40 @@ async function fullReconcile(pool, firestore, auth) {
   }
 }
 
+function createSyncSummary(reconcileResult, outboxResults = []) {
+  const documents = reconcileResult.documentResults;
+  const outbox = outboxResults.reduce((total, result) => ({
+    applied: total.applied + result.applied,
+    conflicts: total.conflicts + result.conflicts,
+    blocked: total.blocked + result.blocked,
+    errors: total.errors + result.errors,
+  }), { applied: 0, conflicts: 0, blocked: 0, errors: 0 });
+
+  const summary = `Firestore scan checked ${reconcileResult.documentsSeen} documents: ${documents.added} added to MySQL, ${documents.updated} updated, ${documents.unchanged} unchanged, ${documents.deleted} marked deleted. ${reconcileResult.authUsersSeen} Auth users checked. ${outbox.applied} SQL changes sent to Firebase; ${outbox.conflicts} conflicts, ${outbox.blocked} protected edits, ${outbox.errors} send errors.`;
+  return reconcileResult.authSyncError
+    ? `${summary} Auth report issue: ${reconcileResult.authSyncError}`
+    : summary;
+}
+
+async function saveSyncSummary(pool, reconcileResult, outboxResults = []) {
+  await logSyncActivity(
+    pool,
+    'system',
+    'summary',
+    null,
+    createSyncSummary(reconcileResult, outboxResults),
+    reconcileResult.runId
+  );
+}
+
 async function runOneShot(pool, firestore, auth) {
   await setSyncState(pool, { status: 'running', last_started_at: new Date(), last_error: null });
   try {
+    await ensureSyncActivityTable(pool);
     const firstOutbox = await processOutbox(pool, firestore);
     const reconcileResult = await fullReconcile(pool, firestore, auth);
     const secondOutbox = await processOutbox(pool, firestore);
+    const outboxResults = [firstOutbox, secondOutbox];
     const pending = await countPending(pool);
     await setSyncState(pool, {
       status: pending ? 'pending' : 'idle',
@@ -455,8 +613,8 @@ async function runOneShot(pool, firestore, auth) {
       auth_sync_error: reconcileResult.authSyncError,
       pending_changes: pending,
     });
-    log(`Sync complete: ${reconcileResult.documentsSeen} Firestore documents scanned; ${reconcileResult.authUsersSeen} Auth users mirrored; ${firstOutbox.applied + secondOutbox.applied} SQL changes applied; ${firstOutbox.conflicts + secondOutbox.conflicts} conflicts; ${firstOutbox.blocked + secondOutbox.blocked} blocked edits.`);
-    if (reconcileResult.authSyncError) log('Firebase Auth metadata could not be mirrored:', reconcileResult.authSyncError);
+    await saveSyncSummary(pool, reconcileResult, outboxResults);
+    log(createSyncSummary(reconcileResult, outboxResults));
   } catch (error) {
     await setSyncState(pool, { status: 'error', last_error: error?.stack || error?.message || String(error) });
     throw error;
@@ -471,14 +629,21 @@ async function countPending(pool) {
 async function registerCollectionWatcher(pool, firestore, collectionRef, state) {
   if (state.watchers.has(collectionRef.path)) return;
   state.watchers.set(collectionRef.path, true);
+  let isInitialSnapshot = true;
 
   const unsubscribe = collectionRef.onSnapshot((snapshot) => {
+    const isBaseline = isInitialSnapshot;
+    isInitialSnapshot = false;
     state.firebaseQueue = state.firebaseQueue.then(async () => {
       const connection = await pool.getConnection();
       const changedDocuments = [];
       try {
         await connection.query("SET @bmt_sync_origin = 'firebase'");
         for (const change of snapshot.docChanges()) {
+          if (isBaseline) {
+            if (change.type !== 'removed') changedDocuments.push(change.doc.ref);
+            continue;
+          }
           if (change.type === 'removed') {
             await markFirebaseDeleted(connection, change.doc.ref.path);
           } else {
@@ -496,14 +661,23 @@ async function registerCollectionWatcher(pool, firestore, collectionRef, state) 
           await registerCollectionWatcher(pool, firestore, child, state);
         }
       }
-    }).catch((error) => {
+    }).catch(async (error) => {
       state.needsReconcile = true;
       state.mysqlHealthy = false;
-      log(`Firestore listener needs a SQL resync (${collectionRef.path}):`, error?.message || String(error));
+      const message = error?.message || String(error);
+      log(`Firestore listener needs a SQL resync (${collectionRef.path}):`, message);
+      try {
+        await setSyncState(pool, { status: 'error', last_error: message });
+      } catch (stateError) {
+        log('Could not save the Firestore listener error to sync_state:', stateError?.message || String(stateError));
+      }
     });
   }, (error) => {
     state.needsReconcile = true;
-    log(`Firestore listener error (${collectionRef.path}):`, error?.message || String(error));
+    const message = error?.message || String(error);
+    log(`Firestore listener error (${collectionRef.path}):`, message);
+    void setSyncState(pool, { status: 'error', last_error: message })
+      .catch((stateError) => log('Could not save the Firestore listener error to sync_state:', stateError?.message || String(stateError)));
   });
 
   state.unsubscribers.push(unsubscribe);
@@ -526,12 +700,15 @@ async function startWatchMode(pool, firestore, auth) {
 
   while (true) {
     try {
+      await ensureSyncActivityTable(pool);
+      await setSyncState(pool, { status: 'running', last_started_at: new Date(), last_error: null });
       const reconcileResult = await fullReconcile(pool, firestore, auth);
       lastFullSync = Date.now();
       state.needsReconcile = false;
       state.mysqlHealthy = true;
+      const outboxResult = await processOutbox(pool, firestore);
       await setSyncState(pool, {
-        status: 'idle',
+        status: 'watching',
         last_success_at: new Date(),
         last_error: null,
         documents_seen: reconcileResult.documentsSeen,
@@ -539,7 +716,8 @@ async function startWatchMode(pool, firestore, auth) {
         auth_sync_error: reconcileResult.authSyncError,
         pending_changes: await countPending(pool),
       });
-      log(`Initial/catch-up sync complete: ${reconcileResult.documentsSeen} Firestore documents and ${reconcileResult.authUsersSeen} Auth users.`);
+      await saveSyncSummary(pool, reconcileResult, [outboxResult]);
+      log(`Initial/catch-up sync complete: ${createSyncSummary(reconcileResult, [outboxResult])}`);
       if (reconcileResult.authSyncError) log('Firebase Auth metadata could not be mirrored:', reconcileResult.authSyncError);
       break;
     } catch (error) {
@@ -558,6 +736,7 @@ async function startWatchMode(pool, firestore, auth) {
 
   await discoverCollections();
   state.lastDiscovery = Date.now();
+  state.needsReconcile = true;
   log('Live Firestore listeners started. SQL outbox will be checked continuously.');
 
   while (true) {
@@ -573,15 +752,17 @@ async function startWatchMode(pool, firestore, auth) {
         const reconcileResult = await fullReconcile(pool, firestore, auth);
         lastFullSync = Date.now();
         state.needsReconcile = false;
+        const outboxResult = await processOutbox(pool, firestore);
         await setSyncState(pool, {
-          status: 'idle',
+          status: 'watching',
           last_success_at: new Date(),
           last_error: null,
           documents_seen: reconcileResult.documentsSeen,
           auth_users_seen: reconcileResult.authUsersSeen,
           auth_sync_error: reconcileResult.authSyncError,
         });
-        log(`Catch-up check complete: ${reconcileResult.documentsSeen} Firestore documents and ${reconcileResult.authUsersSeen} Auth users.`);
+        await saveSyncSummary(pool, reconcileResult, [outboxResult]);
+        log(`Catch-up check complete: ${createSyncSummary(reconcileResult, [outboxResult])}`);
         if (reconcileResult.authSyncError) log('Firebase Auth metadata could not be mirrored:', reconcileResult.authSyncError);
       }
 
@@ -591,7 +772,7 @@ async function startWatchMode(pool, firestore, auth) {
       }
 
       await processOutbox(pool, firestore);
-      await setSyncState(pool, { pending_changes: await countPending(pool) });
+      await setSyncState(pool, { status: 'watching', pending_changes: await countPending(pool) });
     } catch (error) {
       state.mysqlHealthy = false;
       state.needsReconcile = true;
@@ -609,6 +790,7 @@ function acquireWatchLock() {
     fs.writeFileSync(fd, String(process.pid));
     fs.closeSync(fd);
     fs.writeFileSync(pidFile, String(process.pid));
+    fs.writeFileSync(workerVersionFile, `${workerReportingVersion}:${process.pid}`);
     return true;
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
@@ -649,6 +831,7 @@ async function main() {
     if (watchLockHeld) {
       fs.rmSync(pidFile, { force: true });
       fs.rmSync(lockFile, { force: true });
+      fs.rmSync(workerVersionFile, { force: true });
     }
   }
 }
