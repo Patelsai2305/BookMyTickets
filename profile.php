@@ -26,7 +26,7 @@
 </div>
 
 <script type="module">
-    import { auth, db, collection, query, where, getDocs, orderBy, onAuthStateChanged, doc, getDoc } from './assets/js/firebase-config.js';
+    import { auth, db, collection, query, where, getDocs, orderBy, onAuthStateChanged, doc, getDoc } from './assets/js/firebase-config.js?v=2';
     import { getHybridImageUrl } from './assets/js/image-utils.js';
 
     onAuthStateChanged(auth, async (user) => {

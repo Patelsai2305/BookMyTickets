@@ -113,7 +113,7 @@ include 'includes/header.php';
 </main>
 
 <script type="module">
-import { db, collection, getDocs } from './assets/js/firebase-config.js';
+import { db, collection, getDocs } from './assets/js/firebase-config.js?v=2';
 
 const params = new URLSearchParams(window.location.search);
 const movieId = <?= json_encode((string) $movieId) ?>;

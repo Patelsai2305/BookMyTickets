@@ -1,0 +1,338 @@
+BOOKMYTICKET SOURCE CODE - COOKIE CONSENT AND POLICY
+Exported as plain text from the current workspace source.
+
+NOTES: Current application cookie-consent and session-cookie code. The separate rejected session-cookie demo attachment is intentionally not included.
+
+================================================================
+SOURCE FILE: includes/site-cookies.php
+================================================================
+<?php
+declare(strict_types=1);
+
+function bmtAppBasePath(): string
+{
+    $documentRoot = realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    $projectRoot = realpath(dirname(__DIR__));
+    if ($documentRoot === false || $projectRoot === false) {
+        return '/';
+    }
+
+    $documentRoot = rtrim(str_replace('\\', '/', $documentRoot), '/');
+    $projectRoot = rtrim(str_replace('\\', '/', $projectRoot), '/');
+    if (strcasecmp($projectRoot, $documentRoot) === 0) {
+        return '/';
+    }
+
+    $rootPrefix = $documentRoot . '/';
+    if (stripos($projectRoot, $rootPrefix) !== 0) {
+        return '/';
+    }
+
+    return '/' . trim(substr($projectRoot, strlen($rootPrefix)), '/') . '/';
+}
+
+function bmtCookieConsent(): array
+{
+    $cookieValue = $_COOKIE['bmt_cookie_consent'] ?? '';
+    $choices = [
+        'v1-necessary' => [false, false],
+        'v1-all' => [true, true],
+        'v1-custom-none' => [false, false],
+        'v1-custom-preferences' => [true, false],
+        'v1-custom-analytics' => [false, true],
+        'v1-custom-both' => [true, true],
+    ];
+
+    if (!is_string($cookieValue) || !isset($choices[$cookieValue])) {
+        return [
+            'saved' => false,
+            'preferences' => false,
+            'analytics' => false,
+        ];
+    }
+
+    return [
+        'saved' => true,
+        'preferences' => $choices[$cookieValue][0],
+        'analytics' => $choices[$cookieValue][1],
+    ];
+}
+
+================================================================
+SOURCE FILE: cookie-consent.php
+================================================================
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/includes/site-cookies.php';
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, private');
+    echo json_encode(bmtCookieConsent());
+    exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    header('Allow: POST');
+    http_response_code(405);
+    exit('Method not allowed.');
+}
+
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+$host = $_SERVER['HTTP_HOST'] ?? '';
+$scheme = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off' ? 'https' : 'http';
+$originParts = is_string($origin) ? parse_url($origin) : false;
+$requestParts = is_string($host) ? parse_url($scheme . '://' . $host) : false;
+$originScheme = is_array($originParts) ? ($originParts['scheme'] ?? '') : '';
+$originHost = is_array($originParts) ? ($originParts['host'] ?? '') : '';
+$originPort = is_array($originParts) ? ($originParts['port'] ?? ($originScheme === 'https' ? 443 : 80)) : 0;
+$requestPort = is_array($requestParts) ? ($requestParts['port'] ?? ($scheme === 'https' ? 443 : 80)) : -1;
+$sameOrigin = is_array($originParts)
+    && is_array($requestParts)
+    && $originScheme === $scheme
+    && is_string($originHost)
+    && strcasecmp($originHost, (string) ($requestParts['host'] ?? '')) === 0
+    && $originPort === $requestPort;
+
+if (!$sameOrigin) {
+    http_response_code(403);
+    exit('The request origin could not be verified.');
+}
+
+$choice = $_POST['choice'] ?? '';
+$consentValue = '';
+if ($choice === 'all') {
+    $consentValue = 'v1-all';
+} elseif ($choice === 'necessary') {
+    $consentValue = 'v1-necessary';
+} elseif ($choice === 'custom') {
+    $preferences = ($_POST['preferences'] ?? '') === '1';
+    $analytics = ($_POST['analytics'] ?? '') === '1';
+    if ($preferences && $analytics) {
+        $consentValue = 'v1-custom-both';
+    } elseif ($preferences) {
+        $consentValue = 'v1-custom-preferences';
+    } elseif ($analytics) {
+        $consentValue = 'v1-custom-analytics';
+    } else {
+        $consentValue = 'v1-custom-none';
+    }
+}
+
+if ($consentValue === '') {
+    http_response_code(400);
+    exit('Choose a valid cookie preference.');
+}
+
+$isHttps = $scheme === 'https';
+$cookieSaved = setcookie('bmt_cookie_consent', $consentValue, [
+    'expires' => time() + (180 * 24 * 60 * 60),
+    'path' => bmtAppBasePath(),
+    'secure' => $isHttps,
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
+
+if (!$cookieSaved) {
+    http_response_code(500);
+    exit('Unable to save cookie preferences.');
+}
+
+$returnTo = $_POST['return_to'] ?? bmtAppBasePath();
+$returnPath = is_string($returnTo) ? parse_url($returnTo, PHP_URL_PATH) : false;
+$basePath = bmtAppBasePath();
+$safeReturn = is_string($returnTo)
+    && !preg_match('/[\r\n\\\\]/', $returnTo)
+    && strpos($returnTo, '//') !== 0
+    && is_string($returnPath)
+    && strpos($returnPath, $basePath) === 0;
+
+if (!$safeReturn) {
+    $returnTo = $basePath;
+}
+
+header('Location: ' . $returnTo, true, 303);
+exit;
+
+================================================================
+SOURCE FILE: assets/js/cookie-consent.js
+================================================================
+const consentEndpoint = new URL('../../cookie-consent.php', import.meta.url);
+const policyUrl = new URL('../../cookie-policy.php', import.meta.url);
+
+function createChoiceForm(choice, label, returnTo) {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = consentEndpoint.href;
+    form.append(...[
+        ['return_to', returnTo],
+        ['choice', choice]
+    ].map(([name, value]) => {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        return input;
+    }));
+
+    const button = document.createElement('button');
+    button.className = choice === 'all' ? 'btn btn-primary' : 'btn btn-outline';
+    button.type = 'submit';
+    button.textContent = label;
+    form.append(button);
+    return form;
+}
+
+function createCookieBanner(consentState) {
+    const banner = document.createElement('section');
+    banner.id = 'cookie-consent-banner';
+    banner.className = 'cookie-consent-banner';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-live', 'polite');
+    banner.setAttribute('aria-labelledby', 'cookie-consent-title');
+    banner.setAttribute('aria-describedby', 'cookie-consent-description');
+    banner.hidden = consentState.saved;
+
+    const content = document.createElement('div');
+    content.className = 'cookie-consent-content';
+
+    const description = document.createElement('div');
+    description.innerHTML = '<h2 id="cookie-consent-title">Cookie notice</h2><p id="cookie-consent-description">We use essential cookies to keep sign-in working. Optional cookies are not currently used.</p>';
+    const policyLink = document.createElement('a');
+    policyLink.href = policyUrl.href;
+    policyLink.textContent = 'Cookie details';
+    description.querySelector('p').append(' ', policyLink);
+    content.append(description);
+
+    const returnTo = window.location.pathname + window.location.search;
+    const actions = document.createElement('div');
+    actions.className = 'cookie-consent-actions';
+    actions.append(
+        createChoiceForm('all', 'Accept all cookies', returnTo),
+        createChoiceForm('necessary', 'Necessary only', returnTo)
+    );
+    content.append(actions);
+
+    banner.append(content);
+
+    document.body.append(banner);
+    return banner;
+}
+
+async function initializeCookieConsent() {
+    const existingBanner = document.getElementById('cookie-consent-banner');
+    if (existingBanner) return;
+
+    const response = await fetch(consentEndpoint, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) {
+        throw new Error('Cookie choices could not be loaded.');
+    }
+
+    const consentState = await response.json();
+    createCookieBanner(consentState);
+}
+
+initializeCookieConsent().catch((error) => {
+    console.error('Unable to initialize cookie choices:', error);
+});
+
+================================================================
+SOURCE FILE: cookie-policy.php
+================================================================
+<?php include 'includes/header.php'; ?>
+
+<main class="container py-5">
+    <article class="auth-card cookie-policy">
+        <h1 class="h2 mb-3">Cookie and session information</h1>
+        <p>
+            BookMyTicket uses essential storage to keep sign-in and core site functions working.
+            When shown, the cookie notice lets you accept all cookies or allow necessary cookies only.
+        </p>
+
+        <h2 class="h5 mt-4">Essential session</h2>
+        <p>
+            After a verified Firebase sign-in, the site creates a server-side PHP session.
+            Its HttpOnly, SameSite=Lax cookie contains only a session identifier; account details
+            stay on the server. The session expires after inactivity and when the browser session ends.
+            This cookie is required for sign-in and cannot be disabled while using an account.
+        </p>
+
+        <h2 class="h5 mt-4">Firebase authentication</h2>
+        <p>
+            Firebase Authentication remains the account and identity provider. Its web SDK uses
+            browser storage to preserve sign-in state; this is required for login and is not an
+            advertising or analytics cookie.
+        </p>
+
+        <h2 class="h5 mt-4">Cookie choices</h2>
+        <p>
+            A separate HttpOnly cookie remembers your choice for 180 days.
+            This consent record is necessary so the site does not ask on every page. Optional
+            analytics and preference cookies are not currently active, and no analytics or
+            advertising scripts are loaded by this site.
+        </p>
+
+    </article>
+</main>
+
+<?php include 'includes/footer.php'; ?>
+
+================================================================
+SOURCE EXCERPT: assets/css/style.css (cookie notice styles)
+================================================================
+.cookie-consent-banner {
+    position: fixed;
+    z-index: 1100;
+    top: 1rem;
+    right: 1rem;
+    width: min(420px, calc(100vw - 2rem));
+    padding: 1rem;
+    color: var(--text-main);
+    background: #141b2d;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+.cookie-consent-banner[hidden] {
+    display: none;
+}
+
+.cookie-consent-content {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.cookie-consent-content h2 {
+    margin-bottom: 0.3rem;
+    font-size: 1.05rem;
+}
+
+.cookie-consent-content p {
+    margin: 0;
+    color: var(--text-muted);
+}
+
+.cookie-consent-content a {
+    color: #fff;
+    text-decoration: underline;
+}
+
+.cookie-consent-actions {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.cookie-consent-actions form {
+    margin: 0;
+}
+
+.cookie-consent-actions button {
+    width: 100%;
+}
+

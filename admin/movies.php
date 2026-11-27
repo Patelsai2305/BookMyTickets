@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Manage Movies - Admin Dashboard</title>
-    <link rel="stylesheet" href="../assets/css/style.css">
+    <link rel="stylesheet" href="../assets/css/style.css?v=1.5">
     <link rel="stylesheet" href="../assets/css/admin.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
@@ -33,7 +33,7 @@
         </div>
 
         <div class="admin-card">
-            <h2 class="admin-card-title"><i class="fa-solid fa-plus"></i> Add New Movie</h2>
+            <h2 id="movie-form-title" class="admin-card-title"><i class="fa-solid fa-plus"></i> Add New Movie</h2>
             <form id="movie-form" class="form-grid">
                 <div class="form-group">
                     <label for="movie-title">Movie Title</label>
@@ -44,14 +44,6 @@
                     <select id="movie-status" class="form-input" required>
                         <option value="Now Showing">Now Showing</option>
                         <option value="Upcoming">Upcoming</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label for="movie-industry">Movie Industry</label>
-                    <select id="movie-industry" class="form-input" required>
-                        <option value="" disabled selected>Select an industry</option>
-                        <option value="hollywood">Hollywood</option>
-                        <option value="bollywood">Bollywood</option>
                     </select>
                 </div>
                 <div class="form-group">
@@ -98,9 +90,12 @@
                     <label for="movie-backdrop">Backdrop URL / Base64</label>
                     <input id="movie-backdrop" type="text" class="form-input" placeholder="Paste a URL or raw image string; upload fills this automatically">
                 </div>
-                <div class="form-group" style="grid-column: 1 / -1;">
-                    <button type="submit" class="btn btn-primary" style="width: 100%;">
-                        <i class="fa-solid fa-cloud-arrow-up"></i> Save Movie to Firebase
+                <div class="form-group" style="grid-column: 1 / -1; display: flex; gap: 0.75rem;">
+                    <button id="movie-submit" type="submit" class="btn btn-primary" style="flex: 1;">
+                        <i class="fa-solid fa-cloud-arrow-up"></i> Add Movie to Firebase
+                    </button>
+                    <button id="cancel-edit" type="button" class="btn btn-outline" style="display: none;">
+                        Cancel Edit
                     </button>
                 </div>
             </form>
@@ -109,14 +104,13 @@
 
         <h2 class="section-heading"><i class="fa-solid fa-list"></i> Firebase Movies</h2>
         <div class="data-table-container">
-            <table class="data-table" style="min-width: 1200px;">
+            <table class="data-table" style="min-width: 1100px;">
                 <thead>
                     <tr>
                         <th>Poster</th>
                         <th>Title</th>
                         <th>Status</th>
                         <th>Release</th>
-                        <th>Industry</th>
                         <th>Category</th>
                         <th>Source</th>
                         <th>Edited By</th>
@@ -124,20 +118,32 @@
                     </tr>
                 </thead>
                 <tbody id="movies-body">
-                    <tr><td colspan="9"><div class="loading-cell">Loading movies...</div></td></tr>
+                    <tr><td colspan="8"><div class="loading-cell">Loading movies...</div></td></tr>
                 </tbody>
             </table>
         </div>
     </main>
 
     <script type="module">
-        import { auth, db, doc, getDoc, getDocs, setDoc, deleteDoc, collection, onSnapshot, onAuthStateChanged, serverTimestamp } from '../assets/js/firebase-config.js';
-        import { getMovieIndustry } from '../assets/js/movie-model.js';
+        import { auth, db, doc, getDoc, getDocs, collection, onAuthStateChanged, serverTimestamp, writeBatch } from '../assets/js/firebase-config.js?v=3';
+        import { mergeMovieCollections } from '../assets/js/movie-admin-utils.js';
 
         const tbody = document.getElementById('movies-body');
         const formStatus = document.getElementById('form-status');
+        const movieForm = document.getElementById('movie-form');
+        const formTitle = document.getElementById('movie-form-title');
+        const submitButton = document.getElementById('movie-submit');
+        const cancelEditButton = document.getElementById('cancel-edit');
+        const releaseDateInput = document.getElementById('movie-release-date');
         const moviesById = new Map();
-        const ignoredMovieIds = new Set();
+        let movieDataReady = false;
+        let editingMovie = null;
+        submitButton.disabled = true;
+
+        function setFormStatus(message, isError = false) {
+            formStatus.style.color = isError ? '#e50914' : '#10b981';
+            formStatus.innerText = message;
+        }
 
         function slugify(value) {
             return String(value || '')
@@ -189,7 +195,6 @@
             const title = data.title || data.name || 'Untitled Movie';
             const status = data.status || 'Now Showing';
             const releaseDate = data.release_date || data.releaseDate || '';
-            const industry = getMovieIndustry(data);
             const posterUrl = data.posterUrl || data.posterURL || data.poster_path || data.posterPath || data.poster || '';
             const backdropUrl = data.backdropUrl || data.backdropURL || data.backdrop_path || data.backdropPath || data.backdrop || '';
             const description = data.description || data.overview || '';
@@ -203,7 +208,6 @@
                 title,
                 name: title,
                 status,
-                industry,
                 category,
                 type: category,
                 upcoming: status === 'Upcoming',
@@ -236,110 +240,220 @@
         }
 
         async function refreshMoviesFromFirebase() {
-            moviesById.clear();
-
+            movieDataReady = false;
             const [moviesResult, appMoviesResult] = await Promise.allSettled([
-                getDocs(collection(db, 'Movies'), { source: 'server' }),
-                getDocs(collection(db, 'movies'), { source: 'server' })
+                getDocs(collection(db, 'Movies')),
+                getDocs(collection(db, 'movies'))
             ]);
 
-            if (moviesResult.status === 'fulfilled') {
-                mergeMovieMap('Movies', moviesResult.value);
+            const results = [
+                { name: 'Movies', result: moviesResult },
+                { name: 'movies', result: appMoviesResult }
+            ];
+            const failures = results
+                .filter(({ result }) => result.status === 'rejected')
+                .map(({ name, result }) => `${name}: ${result.reason?.message || result.reason}`);
+
+            if (failures.length === results.length) {
+                throw new Error(`Could not load movie records. ${failures.join(' | ')}`);
             }
-            if (appMoviesResult.status === 'fulfilled') {
-                mergeMovieMap('movies', appMoviesResult.value);
+
+            const collections = results.map(({ result }) => {
+                if (result.status !== 'fulfilled') return [];
+
+                return result.value.docs.map((docSnap) => {
+                    try {
+                        return normalizeMovieDocument({ ...docSnap.data(), id: docSnap.id });
+                    } catch (error) {
+                        console.error(`Could not read movie ${docSnap.ref.path}:`, error);
+                        failures.push(`${docSnap.ref.path}: ${error.message}`);
+                        return null;
+                    }
+                }).filter(Boolean);
+            });
+
+            moviesById.clear();
+            for (const [id, movie] of mergeMovieCollections(collections)) {
+                moviesById.set(id, movie);
             }
+
+            movieDataReady = failures.length === 0;
+            submitButton.disabled = !movieDataReady;
+            renderMovies();
+            return failures;
         }
 
         function renderMovies() {
-            tbody.innerHTML = '';
+            tbody.replaceChildren();
             const movies = [...moviesById.values()].sort((a, b) => String(a.title).localeCompare(String(b.title)));
 
             if (!movies.length) {
-                tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><i class="fa-solid fa-film"></i><p>No movies added yet.</p></div></td></tr>';
+                tbody.innerHTML = '<tr><td colspan="8"><div class="empty-state"><i class="fa-solid fa-film"></i><p>No movies added yet.</p></div></td></tr>';
                 return;
             }
 
-            movies.forEach((movie) => {
-                const tr = document.createElement('tr');
-                const poster = movie.posterUrl || movie.poster_path || movie.posterPath || '../assets/img/no-poster.png';
-                const id = movie.id || slugify(movie.title || 'movie');
-                const sourceLabel = movie.source || movie.editedBy || 'Web';
-                const editorLabel = movie.editedBy || movie.updatedBy || movie.createdBy || movie.editor || 'Admin';
+            for (const movie of movies) {
+                const row = document.createElement('tr');
+                const posterCell = document.createElement('td');
+                const poster = document.createElement('img');
+                poster.src = movie.posterUrl || movie.poster_path || movie.posterPath || '../assets/img/no-poster.png';
+                poster.alt = `${movie.title || 'Movie'} poster`;
+                poster.style.cssText = 'width:54px;height:72px;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.15);';
+                posterCell.appendChild(poster);
+                row.appendChild(posterCell);
 
-                tr.innerHTML = `
-                    <td><img src="${poster}" alt="${movie.title}" style="width: 54px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15);"></td>
-                    <td><strong>${movie.title || '—'}</strong></td>
-                    <td><span class="badge ${movie.status === 'Upcoming' ? 'badge-warning' : 'badge-success'}">${movie.status || 'Now Showing'}</span></td>
-                    <td>${movie.release_date || movie.releaseDate || '—'}</td>
-                    <td>${movie.industry === 'hollywood' ? 'Hollywood' : movie.industry === 'bollywood' ? 'Bollywood' : 'Other'}</td>
-                    <td>${movie.category || '—'}</td>
-                    <td>${sourceLabel}</td>
-                    <td>${editorLabel}</td>
-                    <td><button class="btn btn-danger btn-sm del-btn" data-id="${id}"><i class="fa-solid fa-trash"></i> Delete</button></td>
-                `;
+                const titleCell = document.createElement('td');
+                const title = document.createElement('strong');
+                title.textContent = movie.title || 'Untitled Movie';
+                titleCell.appendChild(title);
+                row.appendChild(titleCell);
 
-                tbody.appendChild(tr);
-            });
+                const statusCell = document.createElement('td');
+                const status = document.createElement('span');
+                status.className = `badge ${movie.status === 'Upcoming' ? 'badge-warning' : 'badge-success'}`;
+                status.textContent = movie.status || 'Now Showing';
+                statusCell.appendChild(status);
+                row.appendChild(statusCell);
 
-            tbody.querySelectorAll('.del-btn').forEach((button) => {
-                button.onclick = async () => {
-                    const id = button.dataset.id;
-                    if (!confirm('Delete this movie from Firebase?')) return;
+                for (const value of [
+                    movie.release_date || movie.releaseDate || '—',
+                    movie.category || '—',
+                    movie.source || movie.editedBy || 'Web',
+                    movie.editedBy || movie.updatedBy || movie.createdBy || movie.editor || 'Admin'
+                ]) {
+                    const cell = document.createElement('td');
+                    cell.textContent = String(value);
+                    row.appendChild(cell);
+                }
 
-                    try {
-                        await deleteDoc(doc(db, 'Movies', id));
-                        await deleteDoc(doc(db, 'movies', id));
-                        ignoredMovieIds.add(String(id));
-                        moviesById.delete(String(id));
-                        renderMovies();
-                        await refreshMoviesFromFirebase();
-                        ignoredMovieIds.delete(String(id));
-                        formStatus.style.color = '#10b981';
-                        formStatus.innerText = '✓ Movie removed from Firebase.';
-                    } catch (error) {
-                        formStatus.style.color = '#e50914';
-                        formStatus.innerText = 'Delete failed: ' + error.message;
-                    }
-                };
-            });
+                const actions = document.createElement('td');
+                const editButton = document.createElement('button');
+                editButton.type = 'button';
+                editButton.className = 'btn btn-outline btn-sm me-2';
+                editButton.dataset.action = 'edit';
+                editButton.dataset.id = movie.id;
+                editButton.textContent = 'Edit';
+
+                const deleteButton = document.createElement('button');
+                deleteButton.type = 'button';
+                deleteButton.className = 'btn btn-danger btn-sm';
+                deleteButton.dataset.action = 'delete';
+                deleteButton.dataset.id = movie.id;
+                deleteButton.textContent = 'Delete';
+
+                actions.append(editButton, deleteButton);
+                row.appendChild(actions);
+                tbody.appendChild(row);
+            }
         }
 
-        function mergeMovieMap(collectionName, snap) {
-            const liveIds = new Set();
-            snap.docs.forEach((docSnap) => {
-                const movieId = String(docSnap.id);
-                if (ignoredMovieIds.has(movieId)) {
-                    return;
-                }
-                const data = docSnap.data() || {};
-                const movie = normalizeMovieDocument({ ...data, id: docSnap.id });
-                moviesById.set(movieId, movie);
-                liveIds.add(movieId);
-            });
+        function beginEditing(movie) {
+            editingMovie = {
+                id: movie.id,
+                releaseDate: String(movie.release_date || movie.releaseDate || '')
+            };
 
-            [...moviesById.keys()].forEach((id) => {
-                if (!liveIds.has(id) && !ignoredMovieIds.has(id)) {
-                    moviesById.delete(id);
-                }
-            });
-
-            renderMovies();
+            document.getElementById('movie-title').value = movie.title || '';
+            document.getElementById('movie-status').value = movie.status || 'Now Showing';
+            releaseDateInput.value = /^\d{4}-\d{2}-\d{2}$/.test(editingMovie.releaseDate)
+                ? editingMovie.releaseDate
+                : '';
+            releaseDateInput.required = false;
+            document.getElementById('movie-category').value = movie.category || '';
+            document.getElementById('movie-runtime').value = movie.runtime || '';
+            document.getElementById('movie-rating').value = movie.vote_average ?? movie.voteAverage ?? '';
+            document.getElementById('movie-description').value = movie.description || movie.overview || '';
+            document.getElementById('movie-poster').value = movie.posterUrl || movie.poster_path || movie.posterPath || '';
+            document.getElementById('movie-banner').value = movie.bannerUrl || movie.bannerURL || movie.banner || '';
+            document.getElementById('movie-backdrop').value = movie.backdropUrl || movie.backdrop_path || movie.backdropPath || '';
+            formTitle.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Update Movie';
+            submitButton.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Save Movie Changes';
+            cancelEditButton.style.display = 'inline-flex';
+            setFormStatus(`Editing "${movie.title}". Save changes when finished.`);
+            document.getElementById('movie-title').focus();
         }
 
-        async function saveMovie(payload) {
+        function resetMovieForm() {
+            movieForm.reset();
+            editingMovie = null;
+            releaseDateInput.required = true;
+            document.getElementById('movie-status').value = 'Now Showing';
+            formTitle.innerHTML = '<i class="fa-solid fa-plus"></i> Add New Movie';
+            submitButton.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> Add Movie to Firebase';
+            cancelEditButton.style.display = 'none';
+            formStatus.innerText = '';
+        }
+
+        cancelEditButton.addEventListener('click', resetMovieForm);
+
+        tbody.addEventListener('click', async (event) => {
+            const button = event.target.closest('button[data-action]');
+            if (!button || !tbody.contains(button)) return;
+
+            const id = button.dataset.id;
+            const movie = moviesById.get(id);
+            if (!movie) return;
+
+            if (!movieDataReady) {
+                setFormStatus('Movie records are incomplete. Refresh and retry before changing movies.', true);
+                return;
+            }
+
+            if (button.dataset.action === 'edit') {
+                beginEditing(movie);
+                return;
+            }
+
+            if (button.dataset.action !== 'delete' || !confirm(`Delete "${movie.title}" from Firebase?`)) return;
+            button.disabled = true;
+
+            try {
+                const batch = writeBatch(db);
+                batch.delete(doc(db, 'Movies', id));
+                batch.delete(doc(db, 'movies', id));
+                await batch.commit();
+
+                if (editingMovie?.id === id) resetMovieForm();
+            } catch (error) {
+                button.disabled = false;
+                setFormStatus(`Delete failed: ${error.message}`, true);
+                return;
+            }
+
+            try {
+                const failures = await refreshMoviesFromFirebase();
+                setFormStatus(failures.length
+                    ? `Movie deleted, but some records could not be refreshed: ${failures.join(' | ')}`
+                    : 'Movie deleted from Firebase.');
+            } catch (error) {
+                button.disabled = false;
+                setFormStatus(`Movie deleted, but the list could not be refreshed: ${error.message}`, true);
+            }
+        });
+
+        async function saveMovie(payload, movieId = null) {
             const title = payload.title.trim();
-            const releaseDate = payload.releaseDate || '';
-            const status = payload.status || 'Now Showing';
-            const id = slugify(title);
+            const existingMovie = movieId ? moviesById.get(movieId) : null;
+            if (movieId && !existingMovie) {
+                throw new Error('This movie is no longer in the list. Refresh and try again.');
+            }
 
+            const id = movieId || slugify(title);
+            if (!movieId && moviesById.has(id)) {
+                throw new Error('A movie with this title already exists. Use Edit in the movie list instead.');
+            }
+
+            const releaseDate = payload.releaseDate || existingMovie?.release_date || existingMovie?.releaseDate || '';
+            if (!title || (!movieId && !releaseDate)) {
+                throw new Error('Enter a movie title and release date.');
+            }
+
+            const status = payload.status || 'Now Showing';
             const movieData = normalizeMovieDocument({
                 id,
                 title,
                 name: title,
                 status,
-                industry: payload.industry,
-                movieIndustry: payload.industry,
                 category: payload.category || 'General',
                 type: payload.category || 'General',
                 upcoming: status === 'Upcoming',
@@ -363,27 +477,42 @@
                 vote_average: Number(payload.rating || 0),
                 voteAverage: Number(payload.rating || 0),
                 runtime: Number(payload.runtime || 0),
+                tmdbId: existingMovie?.tmdbId || '',
                 source: 'Web',
                 editedBy: 'Admin',
-                createdBy: 'Admin',
                 updatedBy: 'Admin',
-                active: true,
-                addedAt: serverTimestamp(),
-                updatedAt: serverTimestamp()
+                active: existingMovie?.active !== false
             });
 
-            await setDoc(doc(db, 'Movies', id), movieData);
-            await setDoc(doc(db, 'movies', id), movieData);
+            movieData.updatedBy = 'Admin';
+            if (!movieId) {
+                movieData.createdBy = 'Admin';
+                movieData.addedAt = serverTimestamp();
+            }
+
+            const batch = writeBatch(db);
+            for (const collectionName of ['Movies', 'movies']) {
+                batch.set(
+                    doc(db, collectionName, id),
+                    movieData,
+                    { merge: Boolean(movieId) }
+                );
+            }
+            await batch.commit();
         }
 
-        document.getElementById('movie-form').onsubmit = async (event) => {
+        movieForm.onsubmit = async (event) => {
             event.preventDefault();
 
-            const form = {
+            if (!movieDataReady) {
+                setFormStatus('Movie records are incomplete. Refresh and retry before changing movies.', true);
+                return;
+            }
+
+            const payload = {
                 title: document.getElementById('movie-title').value.trim(),
                 status: document.getElementById('movie-status').value,
-                industry: document.getElementById('movie-industry').value,
-                releaseDate: document.getElementById('movie-release-date').value,
+                releaseDate: releaseDateInput.value,
                 category: document.getElementById('movie-category').value.trim(),
                 runtime: document.getElementById('movie-runtime').value,
                 rating: document.getElementById('movie-rating').value,
@@ -393,23 +522,31 @@
                 backdrop: document.getElementById('movie-backdrop').value.trim()
             };
 
-            if (!form.title || !form.releaseDate || !form.industry) {
-                formStatus.style.color = '#e50914';
-                formStatus.innerText = 'Please enter the movie title, industry, and release date.';
+            if (!payload.title || (!editingMovie && !payload.releaseDate)) {
+                setFormStatus('Please enter the movie title and release date.', true);
                 return;
             }
 
+            const editingId = editingMovie?.id || null;
+            submitButton.disabled = true;
             try {
-                await saveMovie(form);
-                await refreshMoviesFromFirebase();
-                formStatus.style.color = '#10b981';
-                formStatus.innerText = '✓ Movie saved to Firebase. The website and app will sync it automatically.';
-                document.getElementById('movie-form').reset();
-                document.getElementById('movie-status').value = 'Now Showing';
-                document.getElementById('movie-industry').value = '';
+                await saveMovie(payload, editingId);
             } catch (error) {
-                formStatus.style.color = '#e50914';
-                formStatus.innerText = 'Save failed: ' + error.message;
+                setFormStatus(`Save failed: ${error.message}`, true);
+                submitButton.disabled = !movieDataReady;
+                return;
+            }
+
+            resetMovieForm();
+            try {
+                const failures = await refreshMoviesFromFirebase();
+                setFormStatus(failures.length
+                    ? `${editingId ? 'Movie updated' : 'Movie added'}, but some records could not be refreshed: ${failures.join(' | ')}`
+                    : `${editingId ? 'Movie updated' : 'Movie added'} in Firebase. The website and app will sync it automatically.`);
+            } catch (error) {
+                setFormStatus(`${editingId ? 'Movie updated' : 'Movie added'}, but the list could not be refreshed: ${error.message}`, true);
+            } finally {
+                submitButton.disabled = !movieDataReady;
             }
         };
 
@@ -419,15 +556,30 @@
                 return;
             }
 
-            const userDoc = await getDoc(doc(db, 'Users', user.uid));
-            const userData = userDoc.exists() ? userDoc.data() : {};
-            const isAdmin = userData.role === 'admin' || userData.isAdmin === true || userData.isAdmin === 'true';
-            if (!userDoc.exists() || !isAdmin) {
-                window.location.href = '../index.php';
-                return;
-            }
+            try {
+                const userDoc = await getDoc(doc(db, 'Users', user.uid));
+                const userData = userDoc.exists() ? userDoc.data() : {};
+                const isAdmin = userData.role === 'admin' || userData.isAdmin === true || userData.isAdmin === 'true';
+                if (!userDoc.exists() || !isAdmin) {
+                    window.location.href = '../index.php';
+                    return;
+                }
 
-            await refreshMoviesFromFirebase();
+                const failures = await refreshMoviesFromFirebase();
+                if (failures.length) {
+                    setFormStatus(`Some movie records could not be loaded: ${failures.join(' | ')}`, true);
+                }
+            } catch (error) {
+                console.error('Unable to load admin movie records:', error);
+                tbody.replaceChildren();
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 8;
+                cell.textContent = 'Unable to load movies. Check the Firebase connection and permissions, then refresh.';
+                row.appendChild(cell);
+                tbody.appendChild(row);
+                setFormStatus(`Movie load failed: ${error.message}`, true);
+            }
         });
     </script>
 </body>

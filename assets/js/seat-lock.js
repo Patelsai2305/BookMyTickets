@@ -8,26 +8,17 @@ import {
     doc,
     runTransaction,
     serverTimestamp
-} from './firebase-config.js';
+} from './firebase-config.js?v=2';
+import { buildSeatLockId, buildShowKey, isActiveSeatLock } from './seat-lock-utils.js';
 
-export function keyPart(value) {
-    const cleaned = String(value ?? '')
-        .toLowerCase()
-        .replace(/\([^)]*\)/g, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    return cleaned || 'x';
-}
-
-export function buildShowKey({ movieId, movieTitle, theatreId, theatreName, date, time }) {
-    const movieKey = movieId ? keyPart(movieId) : keyPart(movieTitle);
-    const theatreKey = theatreName ? keyPart(theatreName) : keyPart(theatreId);
-    return `${movieKey}__${theatreKey}__${keyPart(date)}__${keyPart(time)}`;
-}
-
-export function buildSeatLockId(showKey, seatId) {
-    return `${showKey}__${keyPart(seatId)}`;
-}
+export {
+    buildSeatLockId,
+    buildShowKey,
+    canConfirmSeatLock,
+    isActiveSeatLock,
+    isSeatUnavailable,
+    keyPart
+} from './seat-lock-utils.js';
 
 // Create a temporary lock. Existing cancelled/expired locks are reusable.
 export async function createTempLock(userId, showKey, seatId) {
@@ -49,13 +40,10 @@ export async function createTempLock(userId, showKey, seatId) {
                 throw new Error(`Seat ${seatId} is already booked.`);
             }
 
-            if (status === 'locked') {
+            if (status === 'locked' && isActiveSeatLock(data)) {
                 // A lock without expiresAt is treated as active for safety.
-                const expiresAt = data.expiresAt;
-                if (!expiresAt || expiresAt.toMillis() > Date.now()) {
-                    if (data.userId === userId) return;
-                    throw new Error(`Seat ${seatId} is already taken by another user.`);
-                }
+                if (data.userId === userId) return;
+                throw new Error(`Seat ${seatId} is already taken by another user.`);
             }
         }
 

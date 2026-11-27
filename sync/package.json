@@ -1,0 +1,13 @@
+{
+  "name": "bookmyticket-firebase-mysql-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:once": "node worker.mjs --once",
+    "sync:watch": "node worker.mjs --watch"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "mysql2": "^3.24.6"
+  }
+}

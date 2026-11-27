@@ -131,15 +131,15 @@ include 'includes/header.php';
         <button type="button" class="genre-chip movie-industry-filter" data-industry-filter="bollywood" aria-pressed="false">Bollywood</button>
     </div>
 
-    <!-- Now Showing from Firestore 'Movies' collection (synced with the Android app) -->
+    <!-- Admin-managed and Android-app movies are loaded from Firestore. -->
     <section class="movies-section" id="firestore-movies-section" data-movie-section data-managed-movies="true" style="display: none;">
-        <div class="section-title"><h2>Now Playing <span style="font-size:0.75rem; color:var(--text-muted);">• Live from App</span></h2></div>
+        <div class="section-title"><h2>Now Showing <span style="font-size:0.75rem; color:var(--text-muted);">• Admin &amp; App Movies</span></h2></div>
         <p class="industry-empty-message" hidden></p>
         <div class="movie-grid" id="firestore-movies-grid"></div>
     </section>
 
     <section class="movies-section" id="firestore-upcoming-section" data-movie-section data-managed-movies="true" style="display: none;">
-        <div class="section-title"><h2>Upcoming Movies <span style="font-size:0.75rem; color:var(--text-muted);">• Live from App</span></h2></div>
+        <div class="section-title"><h2>Upcoming Movies <span style="font-size:0.75rem; color:var(--text-muted);">• Admin &amp; App Movies</span></h2></div>
         <p class="industry-empty-message" hidden></p>
         <div class="movie-grid" id="firestore-upcoming-grid"></div>
     </section>
@@ -258,7 +258,7 @@ include 'includes/header.php';
 <?php include 'includes/footer.php'; ?>
 
 <script type="module">
-    import { db, collection, getDocs, onSnapshot } from './assets/js/firebase-config.js';
+    import { db, collection, getDocs, onSnapshot } from './assets/js/firebase-config.js?v=2';
     import { getHybridImageUrl } from './assets/js/image-utils.js';
     import { normalizeMovie, isUpcomingMovie, getMovieIndustry } from './assets/js/movie-model.js';
 
@@ -269,7 +269,7 @@ include 'includes/header.php';
     const upcomingGrid = document.getElementById('firestore-upcoming-grid');
     const section = document.getElementById('firestore-movies-section');
     const upcomingSection = document.getElementById('firestore-upcoming-section');
-    const getImageUrl = path => getHybridImageUrl(path, 'w500', 'assets/img/no-poster.png');
+    const getImageUrl = path => getHybridImageUrl(path, 'w500', '');
 
     const moviesById = new Map();
     const collectionState = { Movies: false, movies: false };
@@ -282,6 +282,7 @@ include 'includes/header.php';
     function buildMovieCard(movie) {
         const title = movie.title || movie.name || 'Untitled Movie';
         const poster = movie.poster || movie.posterUrl || movie.posterPath || movie.poster_path || movie.banner || movie.bannerUrl || movie.banner_url || movie.image || movie.imageUrl || movie.moviePoster || '';
+        const posterUrl = getImageUrl(poster);
         const id = movieKey(movie, '');
 
         const card = document.createElement('a');
@@ -296,14 +297,19 @@ include 'includes/header.php';
         const posterWrapper = document.createElement('div');
         posterWrapper.className = 'poster-wrapper';
         const img = document.createElement('img');
-        img.src = getImageUrl(poster);
         img.alt = title;
         img.loading = 'lazy';
         img.onerror = () => {
             img.onerror = null;
-            img.src = 'assets/img/no-poster.png';
+            img.remove();
+            showPosterPlaceholder(posterWrapper);
         };
-        posterWrapper.appendChild(img);
+        if (posterUrl) {
+            img.src = posterUrl;
+            posterWrapper.appendChild(img);
+        } else {
+            showPosterPlaceholder(posterWrapper);
+        }
 
         const info = document.createElement('div');
         info.className = 'movie-info';
@@ -313,7 +319,7 @@ include 'includes/header.php';
         const metaDiv = document.createElement('div');
         metaDiv.className = 'movie-meta';
         const metaSpan = document.createElement('span');
-        metaSpan.textContent = isUpcomingMovie(movie) ? 'Upcoming' : 'App Listing';
+        metaSpan.textContent = movie.status || (isUpcomingMovie(movie) ? 'Upcoming' : 'Now Showing');
         metaDiv.appendChild(metaSpan);
         info.appendChild(titleDiv);
         info.appendChild(metaDiv);
@@ -321,6 +327,18 @@ include 'includes/header.php';
         card.appendChild(posterWrapper);
         card.appendChild(info);
         return card;
+    }
+
+    function showPosterPlaceholder(wrapper) {
+        const placeholder = document.createElement('div');
+        placeholder.className = 'poster-placeholder';
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-film';
+        icon.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = 'No poster available';
+        placeholder.append(icon, label);
+        wrapper.replaceChildren(placeholder);
     }
 
     function renderMovies() {

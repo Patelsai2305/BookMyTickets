@@ -13,7 +13,7 @@ include 'includes/header.php';
     <div id="ticketsContainer" class="row g-4 d-none"></div>
 </div>
 <script type="module">
-import { auth, db, collection, query, where, getDocs, onAuthStateChanged, doc, getDoc, writeBatch, serverTimestamp } from './assets/js/firebase-config.js';
+import { auth, db, collection, query, where, getDocs, onAuthStateChanged, doc, getDoc, writeBatch, serverTimestamp } from './assets/js/firebase-config.js?v=2';
 import { buildShowKey, buildSeatLockId } from './assets/js/seat-lock.js';
 import { getHybridImageUrl } from './assets/js/image-utils.js';
 

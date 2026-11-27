@@ -28,7 +28,7 @@
 </div>
 
 <script type="module">
-    import { auth, db, createUserWithEmailAndPassword, sendEmailVerification, doc, setDoc, serverTimestamp } from './assets/js/firebase-config.js';
+    import { auth, db, createUserWithEmailAndPassword, sendEmailVerification, doc, setDoc, serverTimestamp } from './assets/js/firebase-config.js?v=2';
 
     document.getElementById('register-form').onsubmit = async (e) => {
         e.preventDefault();

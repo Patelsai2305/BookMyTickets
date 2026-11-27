@@ -16,7 +16,7 @@ include 'includes/header.php';
 </div>
 
 <script type="module">
-import { auth, db, collection, getDocs, onAuthStateChanged, doc, deleteDoc } from './assets/js/firebase-config.js';
+import { auth, db, collection, getDocs, onAuthStateChanged, doc, deleteDoc } from './assets/js/firebase-config.js?v=2';
 import { getHybridImageUrl } from './assets/js/image-utils.js';
 
 const container = document.getElementById('wishlistContainer');

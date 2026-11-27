@@ -275,18 +275,20 @@ import {
 
     doc,
 
-    getDoc,
+    runTransaction,
 
-    writeBatch
+    serverTimestamp
 
-} from './assets/js/firebase-config.js';
+} from './assets/js/firebase-config.js?v=2';
 
 
 import {
 
     buildShowKey,
 
-    buildSeatLockId
+    buildSeatLockId,
+
+    canConfirmSeatLock
 
 } from './assets/js/seat-lock.js';
 
@@ -569,6 +571,10 @@ async function processPayment() {
 
         }
 
+        if (new Set(bookingData.seats).size !== bookingData.seats.length) {
+            throw new Error('The selected seats contain duplicates. Go back and select them again.');
+        }
+
 
         if (
             bookingData.seats.length === 0
@@ -666,14 +672,6 @@ async function processPayment() {
 
 
         // ========================================================
-        // CREATE BATCH
-        // ========================================================
-
-        const batch =
-            writeBatch(db);
-
-
-        // ========================================================
         // BOOKING DOCUMENT
         // ========================================================
 
@@ -753,129 +751,50 @@ async function processPayment() {
         };
 
 
-        console.log(
-            'Adding booking to batch...'
-        );
+        const lockRefs = bookingData.seats.map((seatId) => ({
+            seatId,
+            ref: doc(db, 'seatLocks', buildSeatLockId(showKey, seatId))
+        }));
 
-
-        batch.set(
-            bookingRef,
-            bookingPayload
-        );
-
-
-        // ========================================================
-        // VERIFY EACH USER LOCK BEFORE BOOKING
-        // ========================================================
-
-        for (
-            const seatId of
-            bookingData.seats
-        ) {
-
-            const lockId =
-                buildSeatLockId(
-                    showKey,
-                    seatId
-                );
-
-
-            const lockRef =
-                doc(
-                    db,
-                    'seatLocks',
-                    lockId
-                );
-
-
-            const lockSnap =
-                await getDoc(
-                    lockRef
-                );
-
-
-            if (
-                !lockSnap.exists()
-            ) {
-
-                throw new Error(
-                    `Seat ${seatId} is no longer locked. Please go back and select it again.`
-                );
-
+        console.log('Committing booking transaction...');
+        await runTransaction(db, async (transaction) => {
+            const existingBooking = await transaction.get(bookingRef);
+            if (existingBooking.exists()) {
+                throw new Error('This booking reference already exists. Please try again.');
             }
 
-
-            const lockData =
-                lockSnap.data();
-
-
-            if (
-                lockData.userId !==
-                user.uid
-            ) {
-
-                throw new Error(
-                    `Seat ${seatId} is already taken by another user.`
-                );
-
+            const lockSnapshots = [];
+            for (const lock of lockRefs) {
+                lockSnapshots.push(await transaction.get(lock.ref));
             }
 
-
-            if (
-                lockData.status !==
-                'locked'
-            ) {
-
-                throw new Error(
-                    `Seat ${seatId} is already booked.`
-                );
-
-            }
-
-
-            console.log(
-                `Verified lock for ${seatId}`
-            );
-
-
-            // ====================================================
-            // CONVERT LOCK TO BOOKED
-            // ====================================================
-
-            batch.update(
-                lockRef,
-                {
-
-                    bookingId:
-                        bookingId,
-
-                    status:
-                        'booked',
-
-                    bookedAt:
-                        Date.now()
-
+            for (let index = 0; index < lockRefs.length; index += 1) {
+                const { seatId } = lockRefs[index];
+                const snapshot = lockSnapshots[index];
+                if (!snapshot.exists()) {
+                    throw new Error(`Seat ${seatId} is no longer locked. Go back and select it again.`);
                 }
-            );
 
-        }
+                const lockData = snapshot.data();
+                if (lockData.showKey !== showKey || lockData.seatId !== seatId) {
+                    throw new Error(`The seat lock for ${seatId} does not match this show.`);
+                }
+                if (!canConfirmSeatLock(lockData, user.uid)) {
+                    throw new Error(`Seat ${seatId} is no longer available. Go back and select it again.`);
+                }
+            }
 
+            for (const { ref } of lockRefs) {
+                transaction.update(ref, {
+                    bookingId,
+                    status: 'booked',
+                    bookedAt: serverTimestamp()
+                });
+            }
+            transaction.set(bookingRef, bookingPayload);
+        });
 
-        // ========================================================
-        // COMMIT
-        // ========================================================
-
-        console.log(
-            'Committing batch to Firestore...'
-        );
-
-
-        await batch.commit();
-
-
-        console.log(
-            'Batch commit successful!'
-        );
+        console.log('Booking transaction committed.');
 
 
         // ========================================================

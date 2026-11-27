@@ -44,7 +44,7 @@ import {
     query,
     orderBy,
     getDocs
-} from './assets/js/firebase-config.js';
+} from './assets/js/firebase-config.js?v=2';
 
 document.addEventListener('DOMContentLoaded', () => {
     onAuthStateChanged(auth, (user) => {
