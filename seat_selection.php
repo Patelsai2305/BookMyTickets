@@ -36,6 +36,10 @@ include 'includes/header.php';
 
     </p>
 
+    <p id="seat-lock-status" role="status" aria-live="polite"
+       style="color: var(--text-muted); min-height: 1.5rem;">
+    </p>
+
 
     <div class="seat-container">
 
@@ -240,17 +244,22 @@ include 'includes/header.php';
 import {
     auth,
     db,
+
     collection,
+
     query,
+
     where,
-    onSnapshot
-} from './assets/js/firebase-config.js';
+    onSnapshot,
+    onAuthStateChanged
+} from './assets/js/firebase-config.js?v=2';
 
 
 import {
     buildShowKey,
     createTempLock,
-    releaseTempLock
+    releaseTempLock,
+    isSeatUnavailable
 } from './assets/js/seat-lock.js';
 
 
@@ -325,6 +334,8 @@ const TIER_NAMES = {
 let selectedSeats = [];
 
 let takenSeats = new Set();
+let seatLocksReady = false;
+let unsubscribeSeatLocks = null;
 
 
 // ============================================================
@@ -347,6 +358,17 @@ const bookingPanel =
     document.getElementById(
         'booking-panel'
     );
+
+const seatLockStatus =
+    document.getElementById(
+        'seat-lock-status'
+    );
+
+
+function setSeatLockStatus(message, isError = false) {
+    seatLockStatus.innerText = message;
+    seatLockStatus.style.color = isError ? 'var(--accent)' : 'var(--text-muted)';
+}
 
 
 // ============================================================
@@ -389,128 +411,52 @@ console.log(
 // FIRESTORE SEAT LISTENER
 // ============================================================
 
-onSnapshot(
-
-    query(
-
-        collection(
-            db,
-            'seatLocks'
-        ),
-
-        where(
-            'showKey',
-            '==',
-            showKey
-        )
-
-    ),
-
-    (snap) => {
-
-        takenSeats =
-            new Set();
-
-
-        const currentUserId =
-            auth.currentUser?.uid || '';
-
-
-        snap.docs.forEach(
-            (d) => {
-
-                const data =
-                    d.data();
-
-
-                const status =
-                    String(
-                        data.status || ''
-                    ).toLowerCase();
-
-
-                const owner =
-                    data.userId || '';
-
-
-                // =============================================
-                // YOUR OWN TEMP LOCK
-                // Keep it selectable.
-                // =============================================
-
-                if (
-                    status === 'locked' &&
-                    owner === currentUserId
-                ) {
-
-                    return;
-                }
-
-
-                // =============================================
-                // EVERY BOOKED SEAT
-                // =============================================
-
-                if (
-                    status === 'booked'
-                ) {
-
-                    takenSeats.add(
-                        data.seatId
-                    );
-
-                    return;
-                }
-
-
-                // =============================================
-                // OTHER USER TEMP LOCK
-                // Expired locks are available again.
-                // =============================================
-
-                if (status === 'locked') {
-                    const expiresAt = data.expiresAt;
-                    const active = !expiresAt ||
-                        (typeof expiresAt.toMillis === 'function'
-                            ? expiresAt.toMillis() > Date.now()
-                            : new Date(expiresAt).getTime() > Date.now());
-
-                    if (active) {
-                        takenSeats.add(data.seatId);
-                    }
-                }
-
-            }
-        );
-
-
-        // =============================================
-        // Remove seats that are no longer available.
-        // =============================================
-
-        selectedSeats =
-            selectedSeats.filter(
-                seat =>
-                    !takenSeats.has(
-                        seat
-                    )
-            );
-
-
-        renderSeats();
-
-    },
-
-    (error) => {
-
-        console.error(
-            'Unable to load seat locks:',
-            error
-        );
-
+onAuthStateChanged(auth, (user) => {
+    if (unsubscribeSeatLocks) {
+        unsubscribeSeatLocks();
+        unsubscribeSeatLocks = null;
     }
 
-);
+    seatLocksReady = false;
+    takenSeats = new Set();
+
+    if (!user) {
+        selectedSeats = [];
+        setSeatLockStatus('Sign in to check live availability and reserve seats.');
+        renderSeats();
+        return;
+    }
+
+    setSeatLockStatus('Checking live seat availability...');
+    unsubscribeSeatLocks = onSnapshot(
+        query(
+            collection(db, 'seatLocks'),
+            where('showKey', '==', showKey)
+        ),
+        (snap) => {
+            takenSeats = new Set();
+            const currentUserId = auth.currentUser?.uid || '';
+
+            snap.docs.forEach((seatLock) => {
+                const data = seatLock.data();
+                const status = String(data.status || '').toLowerCase();
+                if (status === 'locked' && data.userId === currentUserId) return;
+                if (isSeatUnavailable(data)) takenSeats.add(data.seatId);
+            });
+
+            selectedSeats = selectedSeats.filter(seat => !takenSeats.has(seat));
+            seatLocksReady = true;
+            setSeatLockStatus('Live seat availability loaded.');
+            renderSeats();
+        },
+        (error) => {
+            console.error('Unable to load seat locks:', error);
+            seatLocksReady = false;
+            setSeatLockStatus('Seat availability could not be loaded. Refresh or try again before booking.', true);
+            renderSeats();
+        }
+    );
+});
 
 
 // ============================================================
@@ -692,7 +638,6 @@ async function toggleSeat(
         return;
     }
 
-
     // =============================================
     // RELEASE
     // =============================================
@@ -732,6 +677,11 @@ async function toggleSeat(
         }
 
 
+        return;
+    }
+
+    if (!seatLocksReady) {
+        setSeatLockStatus('Seat availability is not ready. Please wait or refresh before selecting seats.', true);
         return;
     }
 

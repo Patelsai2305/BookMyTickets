@@ -20,7 +20,7 @@ test('the page provides exactly the three requested category buttons', () => {
 test('category buttons reuse genre-pill styling and reload the updated stylesheet', () => {
     assert.match(page, /class="genre-container movie-industry-filters"/);
     assert.equal((page.match(/class="genre-chip movie-industry-filter/g) || []).length, 3);
-    assert.match(header, /style\.css\?v=1\.2/);
+    assert.match(header, /style\.css\?v=[^"']+/);
 });
 
 function makeButton(industry) {

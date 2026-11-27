@@ -6,7 +6,7 @@
     <title>BookMyTicket - Online Cinema Tickets</title>
     <!-- Bootstrap 5 CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="assets/css/style.css?v=1.2">
+    <link rel="stylesheet" href="assets/css/style.css?v=1.5">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body class="bg-dark">
@@ -42,8 +42,18 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 
     <script type="module">
-        import { auth, db, doc, getDoc, onAuthStateChanged, signOut } from './assets/js/firebase-config.js';
+        import { auth, db, doc, getDoc, onAuthStateChanged, signOut, clearPhpSession } from './assets/js/firebase-config.js?v=3';
         import { getHybridImageUrl } from './assets/js/image-utils.js';
+
+        window.addEventListener('bmt:php-session-error', () => {
+            if (document.getElementById('php-session-warning')) return;
+            const warning = document.createElement('div');
+            warning.id = 'php-session-warning';
+            warning.className = 'container alert alert-warning mt-3';
+            warning.setAttribute('role', 'alert');
+            warning.textContent = 'Your sign-in is active, but the secure server session could not be refreshed. Please sign in again if a protected action fails.';
+            document.querySelector('header')?.insertAdjacentElement('afterend', warning);
+        });
 
         onAuthStateChanged(auth, async (user) => {
             const authActions = document.getElementById('auth-actions');
@@ -91,9 +101,14 @@
             }
         });
 
-        document.getElementById('logout-btn')?.addEventListener('click', () => {
-            signOut(auth).then(() => {
+        document.getElementById('logout-btn')?.addEventListener('click', async () => {
+            try {
+                await clearPhpSession();
+                await signOut(auth);
                 window.location.href = 'index.php';
-            });
+            } catch (error) {
+                console.error('Unable to end the current session:', error);
+                window.alert('Unable to safely end the session. Please try again.');
+            }
         });
     </script>

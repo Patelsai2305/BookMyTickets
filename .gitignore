@@ -12,4 +12,15 @@
 /captures
 .externalNativeBuild
 .cxx
+
+# Local Firebase ↔ MySQL sync credentials and runtime files
+/sync/node_modules/
+/sync/.env
+/sync/*.log
+/sync/*.pid
+/sync/.worker.lock
+/sync/.worker-reporting-version
+/sync/.auto-sync.lock
+/config/sql.local.php
+/config/firebase-service-account*.json
 local.properties

@@ -5,7 +5,7 @@ RUN a2enmod rewrite
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libcurl4-openssl-dev \
     pkg-config \
-    && docker-php-ext-install curl \
+    && docker-php-ext-install curl pdo_mysql \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

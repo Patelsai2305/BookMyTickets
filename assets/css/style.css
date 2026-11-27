@@ -303,6 +303,28 @@ nav ul {
     background: #1a2236;
 }
 
+.poster-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    color: var(--text-muted);
+    text-align: center;
+    padding: 1rem;
+}
+
+.poster-placeholder i {
+    font-size: 2.5rem;
+    color: var(--accent);
+}
+
+.poster-placeholder span {
+    font-size: 0.85rem;
+}
+
 .movie-card img {
     width: 100%;
     height: 100%;
@@ -619,4 +641,69 @@ footer {
     padding: 1.5rem;
     margin: 1.5rem 0;
     border: 1px solid var(--border-color);
+}
+
+.cookie-consent-banner {
+    position: fixed;
+    z-index: 1100;
+    top: 1rem;
+    right: 1rem;
+    width: min(420px, calc(100vw - 2rem));
+    padding: 1rem;
+    color: var(--text-main);
+    background: #141b2d;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+.cookie-consent-banner[hidden] {
+    display: none;
+}
+
+.cookie-consent-content {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.cookie-consent-content h2 {
+    margin-bottom: 0.3rem;
+    font-size: 1.05rem;
+}
+
+.cookie-consent-content p {
+    margin: 0;
+    color: var(--text-muted);
+}
+
+.cookie-consent-content a {
+    color: #fff;
+    text-decoration: underline;
+}
+
+.cookie-consent-actions {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.cookie-consent-actions form {
+    margin: 0;
+}
+
+.cookie-consent-actions button {
+    width: 100%;
+}
+
+.cookie-policy {
+    max-width: 900px;
+    margin: 0 auto;
+}
+
+@media (max-width: 600px) {
+    .cookie-consent-banner {
+        top: 0.5rem;
+        right: 0.5rem;
+        width: min(420px, calc(100vw - 1rem));
+    }
+
 }

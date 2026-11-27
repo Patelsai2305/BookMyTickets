@@ -1,0 +1,170 @@
+<?php
+declare(strict_types=1);
+
+$scriptDirectory = str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/')));
+$cookiePath = $scriptDirectory === '/' ? '/' : rtrim($scriptDirectory, '/') . '/';
+$isHttps = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off';
+$preferenceCookie = 'bmt_movie_preference';
+$preferences = [
+    'Action' => 'Action',
+    'Comedy' => 'Comedy',
+    'Drama' => 'Drama',
+];
+
+ini_set('session.use_strict_mode', '1');
+ini_set('session.use_only_cookies', '1');
+ini_set('session.use_trans_sid', '0');
+session_set_cookie_params([
+    'lifetime' => 0,
+    'path' => $cookiePath,
+    'secure' => $isHttps,
+    'httponly' => true,
+    'samesite' => 'Lax',
+]);
+session_start();
+
+if (!isset($_SESSION['demo_visit_count']) || !is_int($_SESSION['demo_visit_count'])) {
+    $_SESSION['demo_visit_count'] = 0;
+}
+$_SESSION['demo_visit_count']++;
+
+if (!isset($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+
+$errorMessage = '';
+$noticeMessage = '';
+$flashMessage = $_SESSION['demo_flash'] ?? '';
+unset($_SESSION['demo_flash']);
+
+if (is_string($flashMessage)) {
+    $noticeMessage = $flashMessage;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    $submittedToken = $_POST['csrf_token'] ?? '';
+    if (!is_string($submittedToken) || !hash_equals($_SESSION['csrf_token'], $submittedToken)) {
+        http_response_code(400);
+        $errorMessage = 'The form expired. Reload the page and try again.';
+    } else {
+        $action = $_POST['action'] ?? '';
+
+        if ($action === 'save_preference') {
+            $preference = $_POST['preference'] ?? '';
+            if (!is_string($preference) || !array_key_exists($preference, $preferences)) {
+                http_response_code(422);
+                $errorMessage = 'Choose a valid movie genre.';
+            } else {
+                $cookieOptions = [
+                    'expires' => time() + (30 * 24 * 60 * 60),
+                    'path' => $cookiePath,
+                    'secure' => $isHttps,
+                    'httponly' => true,
+                    'samesite' => 'Lax',
+                ];
+
+                if (!setcookie($preferenceCookie, $preference, $cookieOptions)) {
+                    http_response_code(500);
+                    $errorMessage = 'The preference cookie could not be saved.';
+                } else {
+                    $_SESSION['demo_flash'] = 'Your movie preference was saved.';
+                    header('Location: session-cookie.php', true, 303);
+                    exit;
+                }
+            }
+        } elseif ($action === 'clear_preference') {
+            $cookieOptions = [
+                'expires' => time() - 3600,
+                'path' => $cookiePath,
+                'secure' => $isHttps,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ];
+
+            if (!setcookie($preferenceCookie, '', $cookieOptions)) {
+                http_response_code(500);
+                $errorMessage = 'The preference cookie could not be cleared.';
+            } else {
+                $_SESSION['demo_flash'] = 'Your movie preference cookie was cleared.';
+                header('Location: session-cookie.php', true, 303);
+                exit;
+            }
+        } else {
+            http_response_code(400);
+            $errorMessage = 'Choose a valid action.';
+        }
+    }
+}
+
+$savedPreference = $_COOKIE[$preferenceCookie] ?? '';
+if (!is_string($savedPreference) || !array_key_exists($savedPreference, $preferences)) {
+    $savedPreference = '';
+}
+
+$escape = static function (string $value): string {
+    return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+};
+
+include 'includes/header.php';
+?>
+
+<main class="container py-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <section class="auth-card">
+                <h1 class="h2 mb-3">PHP Session &amp; Cookie Demo</h1>
+                <p class="text-muted">
+                    This isolated demo shows a PHP session and a saved movie preference.
+                    Firebase login, registration, bookings, and admin access remain unchanged.
+                </p>
+
+                <?php if ($noticeMessage !== ''): ?>
+                    <div class="alert alert-success" role="status"><?= $escape($noticeMessage) ?></div>
+                <?php endif; ?>
+
+                <?php if ($errorMessage !== ''): ?>
+                    <div class="alert alert-danger" role="alert"><?= $escape($errorMessage) ?></div>
+                <?php endif; ?>
+
+                <div class="mb-4">
+                    <h2 class="h5">PHP session</h2>
+                    <p class="mb-1">Status: Active</p>
+                    <p class="mb-1">Page visits in this session: <?= (int) $_SESSION['demo_visit_count'] ?></p>
+                    <p class="mb-0">Session ID and authentication details are not displayed.</p>
+                </div>
+
+                <div class="mb-4">
+                    <h2 class="h5">Preference cookie</h2>
+                    <p class="mb-0">
+                        Saved genre:
+                        <strong><?= $savedPreference !== '' ? $escape($savedPreference) : 'Not set' ?></strong>
+                    </p>
+                </div>
+
+                <form method="post" action="session-cookie.php" class="mb-3">
+                    <input type="hidden" name="csrf_token" value="<?= $escape($_SESSION['csrf_token']) ?>">
+                    <input type="hidden" name="action" value="save_preference">
+                    <label class="form-label" for="preference">Preferred movie genre</label>
+                    <div class="d-flex flex-wrap gap-2">
+                        <select class="form-select" id="preference" name="preference" required>
+                            <?php foreach ($preferences as $value => $label): ?>
+                                <option value="<?= $escape($value) ?>"<?= $savedPreference === $value ? ' selected' : '' ?>>
+                                    <?= $escape($label) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button class="btn btn-primary" type="submit">Save preference</button>
+                    </div>
+                </form>
+
+                <form method="post" action="session-cookie.php">
+                    <input type="hidden" name="csrf_token" value="<?= $escape($_SESSION['csrf_token']) ?>">
+                    <input type="hidden" name="action" value="clear_preference">
+                    <button class="btn btn-outline-light" type="submit">Clear preference cookie</button>
+                </form>
+            </section>
+        </div>
+    </div>
+</main>
+
+<?php include 'includes/footer.php'; ?>

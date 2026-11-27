@@ -17,7 +17,7 @@ import {
     serverTimestamp,
     onAuthStateChanged,
     auth
-} from './firebase-config.js';
+} from './firebase-config.js?v=2';
 
 const CFG = window.BOOKING_CONFIG || {};
 const SHOWTIME_ID = CFG.showtimeId || 'spider-man-brand-new-day_20260829_1730';

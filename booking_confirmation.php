@@ -47,7 +47,7 @@ include 'includes/header.php';
 </div>
 
 <script type="module">
-import { db, doc, getDoc } from './assets/js/firebase-config.js';
+import { db, doc, getDoc } from './assets/js/firebase-config.js?v=2';
 
 document.addEventListener('DOMContentLoaded', async () => {
     const urlParams = new URLSearchParams(window.location.search);

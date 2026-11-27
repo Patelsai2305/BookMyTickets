@@ -177,7 +177,7 @@ include 'includes/header.php';
 </div>
 
 <script type="module">
-    import { auth, db, doc, getDoc, setDoc, deleteDoc, onAuthStateChanged, serverTimestamp } from './assets/js/firebase-config.js';
+    import { auth, db, doc, getDoc, setDoc, deleteDoc, onAuthStateChanged, serverTimestamp } from './assets/js/firebase-config.js?v=2';
     import { getHybridImageUrl } from './assets/js/image-utils.js';
     import { normalizeMovie } from './assets/js/movie-model.js';
 

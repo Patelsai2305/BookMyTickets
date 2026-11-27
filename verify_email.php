@@ -36,7 +36,7 @@
 </div>
 
 <script type="module">
-    import { auth, sendEmailVerification, signOut, onAuthStateChanged } from './assets/js/firebase-config.js';
+    import { auth, sendEmailVerification, signOut, onAuthStateChanged, clearPhpSession } from './assets/js/firebase-config.js?v=2';
 
     const statusMsg = document.getElementById('status-msg');
     const checkBtn = document.getElementById('check-btn');
@@ -109,7 +109,15 @@
         }
     };
 
-    document.getElementById('logout-btn').onclick = () => signOut(auth).then(() => window.location.href = 'login.php');
+    document.getElementById('logout-btn').onclick = async () => {
+        try {
+            await clearPhpSession();
+            await signOut(auth);
+            window.location.href = 'login.php';
+        } catch (error) {
+            showStatus('Unable to safely end the current session. Please try again.', false);
+        }
+    };
 </script>
 
 <?php include 'includes/footer.php'; ?>
