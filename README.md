@@ -2,6 +2,14 @@
 
 All clients use Firebase project `book-my-ticket-35ee6`.
 
+## Run the website locally on Windows
+
+1. Install XAMPP, or install PHP CLI with the cURL extension.
+2. Download the repository ZIP from GitHub and extract it to a folder.
+3. Double-click `start-local.bat`. It starts PHP's built-in web server and opens the site, usually at `http://localhost:8000`; keep the command window open while presenting.
+
+The launcher finds PHP from `PATH`, a nearby XAMPP installation, or `C:\xampp`; set `BMT_PHP_EXE` if PHP is installed elsewhere. It uses PHP's built-in server, so you do not need to copy the project into `htdocs` or start Apache/MySQL for normal website pages. Firebase sign-in, bookings, movie data, and location features require an internet connection. SQL reports and sync require the additional setup described below.
+
 ## Canonical collections
 - `Users` — users/admin role
 - `Movies` / `movies` — catalogue
