@@ -1,6 +1,66 @@
 const sessionEndpoint = new URL('../../auth/session.php', import.meta.url);
+const recentSessionStatusKey = 'bmt-php-session-status';
+const recentSessionStatusLifetimeMs = 30_000;
 const pendingSyncs = new Map();
 let pendingLogout;
+
+function getRecentSessionStatus(uid) {
+    try {
+        const stored = sessionStorage.getItem(recentSessionStatusKey);
+        if (!stored) return null;
+
+        const status = JSON.parse(stored);
+        const age = Date.now() - status.checkedAt;
+        if (
+            status.uid !== uid
+            || !Number.isInteger(status.expiresAt)
+            || !Number.isInteger(status.checkedAt)
+            || age < 0
+            || age >= recentSessionStatusLifetimeMs
+            || status.expiresAt <= Math.floor(Date.now() / 1000)
+        ) {
+            return null;
+        }
+
+        return {
+            authenticated: true,
+            uid: status.uid,
+            expiresAt: status.expiresAt
+        };
+    } catch (error) {
+        console.warn('Could not read the cached PHP session status:', error);
+        return null;
+    }
+}
+
+function rememberSessionStatus(status) {
+    if (
+        !status
+        || status.authenticated !== true
+        || typeof status.uid !== 'string'
+        || !Number.isInteger(status.expiresAt)
+    ) {
+        return;
+    }
+
+    try {
+        sessionStorage.setItem(recentSessionStatusKey, JSON.stringify({
+            uid: status.uid,
+            expiresAt: status.expiresAt,
+            checkedAt: Date.now()
+        }));
+    } catch (error) {
+        console.warn('Could not cache the PHP session status:', error);
+    }
+}
+
+function forgetSessionStatus() {
+    try {
+        sessionStorage.removeItem(recentSessionStatusKey);
+    } catch (error) {
+        console.warn('Could not clear the cached PHP session status:', error);
+    }
+}
 
 async function readJsonResponse(response) {
     let data;
@@ -51,14 +111,22 @@ export function syncPhpSession(user) {
         return existing;
     }
 
+    const recentStatus = getRecentSessionStatus(user.uid);
+    if (recentStatus) {
+        return Promise.resolve(recentStatus);
+    }
+
     const sync = (async () => {
         const status = await requestSessionStatus();
         if (status.authenticated && status.uid === user.uid) {
+            rememberSessionStatus(status);
             return status;
         }
 
         const idToken = await user.getIdToken();
-        return postSessionAction({ action: 'login', idToken });
+        const authenticatedStatus = await postSessionAction({ action: 'login', idToken });
+        rememberSessionStatus(authenticatedStatus);
+        return authenticatedStatus;
     })();
 
     pendingSyncs.set(user.uid, sync);
@@ -66,6 +134,7 @@ export function syncPhpSession(user) {
 }
 
 export function clearPhpSession() {
+    forgetSessionStatus();
     if (pendingLogout) {
         return pendingLogout;
     }

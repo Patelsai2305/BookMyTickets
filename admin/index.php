@@ -104,7 +104,7 @@
     </main>
 
     <script type="module">
-        import { auth, db, collection, query, orderBy, limit, onSnapshot, onAuthStateChanged, doc, getDoc } from '../assets/js/firebase-config.js?v=3';
+        import { auth, db, collection, onSnapshot, onAuthStateChanged, doc, getDoc } from '../assets/js/firebase-config.js?v=3';
 
         let bookingsData = [];
         let usersData = [];
@@ -128,6 +128,57 @@
                 return showStartMillis(book) && Date.now() > showStartMillis(book) ? 'COMPLETED' : 'UPCOMING';
             }
             return showStartMillis(book) && Date.now() > showStartMillis(book) ? 'COMPLETED' : 'UPCOMING';
+        }
+
+        function timestampMillis(value) {
+            if (typeof value === 'number') return value;
+            if (typeof value === 'string') {
+                const parsed = Date.parse(value);
+                return Number.isNaN(parsed) ? 0 : parsed;
+            }
+            if (typeof value?.toMillis === 'function') return value.toMillis();
+            if (typeof value?.seconds === 'number') return value.seconds * 1000;
+            return 0;
+        }
+
+        function renderRecentBookings(bookings) {
+            const tbody = document.getElementById('recent-bookings-body');
+            tbody.replaceChildren();
+            if (!bookings.length) {
+                const tr = document.createElement('tr');
+                const td = document.createElement('td');
+                td.colSpan = 5;
+                td.innerHTML = '<div class="empty-state"><i class="fa-solid fa-inbox"></i><p>No bookings yet.</p></div>';
+                tr.appendChild(td);
+                tbody.appendChild(tr);
+                return;
+            }
+
+            bookings.forEach(book => {
+                const status = bookingStatus(book);
+                const rawSeats = book.seats || book.selectedSeats || [];
+                const seats = Array.isArray(rawSeats) ? rawSeats.join(', ') : String(rawSeats);
+                const tr = document.createElement('tr');
+                const tdUser = document.createElement('td');
+                tdUser.textContent = book.userEmail || '—';
+                const tdMovie = document.createElement('td');
+                tdMovie.textContent = book.movieTitle || '—';
+                const tdSeats = document.createElement('td');
+                const spanSeats = document.createElement('span');
+                spanSeats.className = 'cell-muted';
+                spanSeats.textContent = seats || '—';
+                tdSeats.appendChild(spanSeats);
+                const tdAmount = document.createElement('td');
+                tdAmount.textContent = money(book.totalPrice ?? book.totalAmount);
+                const tdStatus = document.createElement('td');
+                const badge = document.createElement('span');
+                const cancelled = status === 'CANCELLED';
+                badge.className = 'badge ' + (cancelled ? 'badge-warning' : 'badge-success');
+                badge.textContent = status === 'COMPLETED' ? 'Completed' : cancelled ? 'Cancelled' : 'Upcoming';
+                tdStatus.appendChild(badge);
+                tr.append(tdUser, tdMovie, tdSeats, tdAmount, tdStatus);
+                tbody.appendChild(tr);
+            });
         }
 
         onAuthStateChanged(auth, async (user) => {
@@ -166,60 +217,13 @@
                 document.getElementById('stat-net').innerText = money(grossRevenue - totalRefunds);
                 document.getElementById('stat-bookings').innerText = bookingsData.length;
                 document.getElementById('stat-users').innerText = usersData.length;
+                const recentBookings = [...bookingsData]
+                    .sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt))
+                    .slice(0, 5);
+                renderRecentBookings(recentBookings);
             };
             onSnapshot(collection(db, "bookingticket_app_web"), snap => { bookingsSnap = snap; renderStats(); });
             onSnapshot(collection(db, "Users"), snap => { usersSnap = snap; renderStats(); });
-
-            const q = query(collection(db, "bookingticket_app_web"), orderBy("createdAt", "desc"), limit(5));
-            onSnapshot(q, recentSnap => {
-                const tbody = document.getElementById('recent-bookings-body');
-                tbody.innerHTML = '';
-                if (recentSnap.empty) {
-                    const tr = document.createElement('tr');
-                    const td = document.createElement('td');
-                    td.colSpan = 5;
-                    td.innerHTML = '<div class="empty-state"><i class="fa-solid fa-inbox"></i><p>No bookings yet.</p></div>';
-                    tr.appendChild(td);
-                    tbody.appendChild(tr);
-                    return;
-                }
-                recentSnap.forEach(doc => {
-                    const b = doc.data();
-                    const status = bookingStatus(b);
-                    const seats = (b.seats || b.selectedSeats || []).join(', ');
-
-                    const tr = document.createElement('tr');
-
-                    const tdUser = document.createElement('td');
-                    tdUser.textContent = b.userEmail || '—';
-
-                    const tdMovie = document.createElement('td');
-                    tdMovie.textContent = b.movieTitle || '—';
-
-                    const tdSeats = document.createElement('td');
-                    const spanSeats = document.createElement('span');
-                    spanSeats.className = 'cell-muted';
-                    spanSeats.textContent = seats || '—';
-                    tdSeats.appendChild(spanSeats);
-
-                    const tdAmount = document.createElement('td');
-                    tdAmount.textContent = money(b.totalPrice ?? b.totalAmount);
-
-                    const tdStatus = document.createElement('td');
-                    const badge = document.createElement('span');
-                    const cancelled = status === 'CANCELLED';
-                    badge.className = 'badge ' + (cancelled ? 'badge-warning' : 'badge-success');
-                    badge.textContent = status === 'COMPLETED' ? 'Completed' : status === 'CANCELLED' ? 'Cancelled' : 'Upcoming';
-                    tdStatus.appendChild(badge);
-
-                    tr.appendChild(tdUser);
-                    tr.appendChild(tdMovie);
-                    tr.appendChild(tdSeats);
-                    tr.appendChild(tdAmount);
-                    tr.appendChild(tdStatus);
-                    tbody.appendChild(tr);
-                });
-            });
         }
 
     </script>
