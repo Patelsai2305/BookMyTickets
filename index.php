@@ -428,7 +428,6 @@ include 'includes/header.php';
     }
 
     // Start immediately; no page refresh should be required.
-    loadMoviesOnce();
     watchCollection('Movies');
     watchCollection('movies');
 </script>

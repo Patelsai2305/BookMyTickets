@@ -1,5 +1,8 @@
 <?php
 class TMDB {
+    private const CACHE_TTL_SECONDS = 600;
+    private const MAX_STALE_SECONDS = 86400;
+
     private string $apiKey = '12711b61d7c6fd67d82d3624be601459';
     private string $baseUrl = 'https://api.themoviedb.org/3';
     private string $imageCdn = 'https://image.tmdb.org/t/p/w500';
@@ -94,6 +97,22 @@ class TMDB {
     }
 
     private function fetch(string $endpoint, array $params = []): array {
+        $cacheable = in_array($endpoint, [
+            '/discover/movie',
+            '/genre/movie/list',
+            '/movie/now_playing',
+            '/movie/upcoming',
+        ], true);
+        $cachePath = $cacheable
+            ? sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'bookmyticket-tmdb-' .
+                hash('sha256', $endpoint . '?' . http_build_query($params)) . '.json'
+            : null;
+        $cachedResponse = $cachePath === null ? null : $this->readCachedResponse($cachePath);
+        $cacheAge = $cachedResponse === null ? null : time() - $cachedResponse['saved_at'];
+        if ($cacheAge !== null && $cacheAge >= 0 && $cacheAge < self::CACHE_TTL_SECONDS) {
+            return $cachedResponse['data'];
+        }
+
         $params['api_key'] = $this->apiKey;
         $url = $this->baseUrl . $endpoint . '?' . http_build_query($params);
 
@@ -116,6 +135,11 @@ class TMDB {
                     usleep(500000);
                     continue;
                 }
+                error_log('TMDB request failed: ' . $lastError);
+                $staleResponse = $this->getStaleResponse($cachedResponse);
+                if ($staleResponse !== null) {
+                    return $staleResponse;
+                }
                 return ['results' => []];
             }
 
@@ -124,6 +148,9 @@ class TMDB {
             $data = json_decode($response, true);
             if (is_array($data)) {
                 if (($data['success'] ?? true) === true) {
+                    if ($cachePath !== null) {
+                        $this->writeCachedResponse($cachePath, $data);
+                    }
                     return $data;
                 }
                 if ($attempt < 3) {
@@ -141,10 +168,61 @@ class TMDB {
                 continue;
             }
 
+            error_log('TMDB returned an invalid response for ' . $endpoint . '.');
+            $staleResponse = $this->getStaleResponse($cachedResponse);
+            if ($staleResponse !== null) {
+                return $staleResponse;
+            }
             return ['results' => []];
         }
 
         return ['results' => []];
+    }
+
+    private function readCachedResponse(string $cachePath): ?array {
+        if (!is_file($cachePath)) {
+            return null;
+        }
+
+        $contents = file_get_contents($cachePath);
+        if (!is_string($contents)) {
+            error_log('TMDB response cache could not be read.');
+            return null;
+        }
+
+        $cache = json_decode($contents, true);
+        if (
+            !is_array($cache)
+            || !is_int($cache['saved_at'] ?? null)
+            || !is_array($cache['data'] ?? null)
+        ) {
+            return null;
+        }
+
+        return $cache;
+    }
+
+    private function writeCachedResponse(string $cachePath, array $data): void {
+        $contents = json_encode([
+            'saved_at' => time(),
+            'data' => $data,
+        ], JSON_UNESCAPED_SLASHES);
+        if (!is_string($contents) || file_put_contents($cachePath, $contents, LOCK_EX) === false) {
+            error_log('TMDB response cache could not be written.');
+        }
+    }
+
+    private function getStaleResponse(?array $cachedResponse): ?array {
+        if ($cachedResponse === null) {
+            return null;
+        }
+
+        $age = time() - $cachedResponse['saved_at'];
+        if ($age < 0 || $age > self::CACHE_TTL_SECONDS + self::MAX_STALE_SECONDS) {
+            return null;
+        }
+
+        return $cachedResponse['data'];
     }
 }
 ?>

@@ -99,9 +99,10 @@ include 'includes/header.php';
         <button class="date-choice" data-date="tomorrow">Tomorrow</button>
     </div>
 
-    <!-- Hidden by default to remove "buffering" feel -->
-    <div id="location-status" class="showtime-hint mb-3" style="display: none;">
-        <span class="spinner-border spinner-border-sm text-danger me-2" role="status"></span>Detecting nearby theatres...
+    <div id="location-status" class="showtime-hint mb-3" role="status" aria-live="polite">
+        <span id="location-spinner" class="spinner-border spinner-border-sm text-danger me-2" aria-hidden="true"></span>
+        <span id="location-message">Finding your location...</span>
+        <button id="retry-location" class="btn btn-outline-secondary btn-sm ms-2" type="button" hidden>Try again</button>
     </div>
 
     <div class="cinema-search-wrap">
@@ -141,8 +142,13 @@ let theatres = [...fallbackTheatres];
 let selectedDate = 'today';
 let userLocation = null;
 let searchTerm = '';
+let firestoreTheatresLoaded = false;
+let locationRequestPending = false;
 const list = document.getElementById('theatre-list');
 const locationStatus = document.getElementById('location-status');
+const locationSpinner = document.getElementById('location-spinner');
+const locationMessage = document.getElementById('location-message');
+const retryLocation = document.getElementById('retry-location');
 const cinemaSearch = document.getElementById('cinema-search');
 
 function slugify(value) {
@@ -198,21 +204,27 @@ async function loadFirestoreTheatres() {
     const collectionNames = ['theatres', 'Theatres'];
     const merged = new Map();
 
-    for (const collectionName of collectionNames) {
-        try {
-            const snap = await getDocs(collection(db, collectionName));
-            snap.forEach(doc => {
-                const data = doc.data();
-                const theatre = normalizeTheatre(data, doc.id);
-                if (!theatre.name) return;
-                merged.set(String(doc.id), theatre);
-            });
-        } catch (error) {
-            console.warn(`Could not load ${collectionName}:`, error);
+    const results = await Promise.allSettled(
+        collectionNames.map(collectionName => getDocs(collection(db, collectionName)))
+    );
+    results.forEach((result, index) => {
+        const collectionName = collectionNames[index];
+        if (result.status === 'rejected') {
+            console.warn(`Could not load ${collectionName}:`, result.reason);
+            return;
         }
-    }
+
+        const snap = result.value;
+        snap.forEach(doc => {
+            const data = doc.data();
+            const theatre = normalizeTheatre(data, doc.id);
+            if (!theatre.name) return;
+            merged.set(String(doc.id), theatre);
+        });
+    });
 
     if (merged.size > 0) {
+        firestoreTheatresLoaded = true;
         theatres = [...merged.values()].filter(t => t.active !== false);
         renderTheatres();
     }
@@ -440,27 +452,64 @@ document.querySelectorAll('.date-choice').forEach(button => button.addEventListe
     renderTheatres();
 }));
 
-function useFallback(message) {
-    theatres = fallbackTheatres;
-    locationStatus.style.display = 'block';
-    locationStatus.textContent = message || 'Showing default Surat theatres.';
+function setLocationStatus(message, { loading = false, retry = false } = {}) {
+    locationStatus.style.display = 'flex';
+    locationMessage.textContent = message;
+    locationSpinner.hidden = !loading;
+    retryLocation.hidden = !retry;
+}
+
+function showLocationUnavailable(error) {
+    if (!firestoreTheatresLoaded) {
+        theatres = fallbackTheatres;
+    }
+
+    const message = error && error.code === 1
+        ? 'Location access is blocked. Allow access and retry to see distances.'
+        : 'Location is unavailable. Showing cinemas without distance estimates.';
+    setLocationStatus(message, { retry: true });
     renderTheatres();
+}
+
+function requestUserLocation() {
+    if (selectedTheatreId || selectedTheatreName) {
+        locationStatus.style.display = 'none';
+        return;
+    }
+    if (!navigator.geolocation) {
+        showLocationUnavailable(null);
+        return;
+    }
+    if (locationRequestPending) return;
+
+    locationRequestPending = true;
+    setLocationStatus('Finding your location...', { loading: true });
+    navigator.geolocation.getCurrentPosition(position => {
+        locationRequestPending = false;
+        userLocation = { lat: position.coords.latitude, lng: position.coords.longitude };
+        locationStatus.style.display = 'none';
+        renderTheatres();
+    }, error => {
+        locationRequestPending = false;
+        showLocationUnavailable(error);
+    }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 });
+}
+
+retryLocation.addEventListener('click', requestUserLocation);
+
+if (navigator.permissions?.query) {
+    navigator.permissions.query({ name: 'geolocation' }).then(permission => {
+        permission.addEventListener('change', () => {
+            if (permission.state === 'granted') requestUserLocation();
+        });
+    }).catch(error => {
+        console.warn('Could not watch location permission changes:', error);
+    });
 }
 
 renderTheatres();
 loadFirestoreTheatres();
-
-if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(position => {
-        userLocation = { lat: position.coords.latitude, lng: position.coords.longitude };
-        locationStatus.style.display = 'none';
-        renderTheatres();
-    }, () => {
-        useFallback('Location unavailable. Showing default Surat theatres.');
-    }, { enableHighAccuracy: true, timeout: 10000 });
-} else {
-    useFallback('Location is unavailable in this browser. Showing default Surat theatres.');
-}
+requestUserLocation();
 </script>
 
 <?php include 'includes/footer.php'; ?>
