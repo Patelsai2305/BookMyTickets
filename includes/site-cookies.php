@@ -16,6 +16,32 @@ function bmtRequestScheme(): string
         }
     }
 
+    $cloudflareVisitor = $_SERVER['HTTP_CF_VISITOR'] ?? '';
+    if (is_string($cloudflareVisitor)) {
+        $visitorData = json_decode($cloudflareVisitor, true);
+        $visitorScheme = is_array($visitorData) ? ($visitorData['scheme'] ?? '') : '';
+        if ($visitorScheme === 'https' || $visitorScheme === 'http') {
+            return $visitorScheme;
+        }
+    }
+
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+    $host = $_SERVER['HTTP_HOST'] ?? '';
+    $originParts = is_string($origin) ? parse_url($origin) : false;
+    $requestParts = is_string($host) ? parse_url('http://' . $host) : false;
+    $originScheme = is_array($originParts) ? strtolower((string) ($originParts['scheme'] ?? '')) : '';
+    if (
+        ($originScheme === 'https' || $originScheme === 'http')
+        && is_array($originParts)
+        && is_array($requestParts)
+        && isset($originParts['host'], $requestParts['host'])
+        && is_string($originParts['host'])
+        && is_string($requestParts['host'])
+        && strcasecmp($originParts['host'], $requestParts['host']) === 0
+    ) {
+        return $originScheme;
+    }
+
     return 'http';
 }
 
