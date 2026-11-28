@@ -1,6 +1,24 @@
 <?php
 declare(strict_types=1);
 
+function bmtRequestScheme(): string
+{
+    if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') {
+        return 'https';
+    }
+
+    // Render terminates TLS at its proxy, so PHP may only see the internal HTTP connection.
+    $forwardedProto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '';
+    if (is_string($forwardedProto)) {
+        $forwardedProto = strtolower(trim(explode(',', $forwardedProto, 2)[0]));
+        if ($forwardedProto === 'https' || $forwardedProto === 'http') {
+            return $forwardedProto;
+        }
+    }
+
+    return 'http';
+}
+
 function bmtAppBasePath(): string
 {
     $documentRoot = realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));

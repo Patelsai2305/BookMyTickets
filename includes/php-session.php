@@ -12,7 +12,7 @@ function bmtConfigurePhpSession(): void
         return;
     }
 
-    $isHttps = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off';
+    $isHttps = bmtRequestScheme() === 'https';
     session_name(BMT_PHP_SESSION_NAME);
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');

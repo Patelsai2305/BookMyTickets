@@ -18,7 +18,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
 
 $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
 $host = $_SERVER['HTTP_HOST'] ?? '';
-$scheme = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off' ? 'https' : 'http';
+$scheme = bmtRequestScheme();
 $originParts = is_string($origin) ? parse_url($origin) : false;
 $requestParts = is_string($host) ? parse_url($scheme . '://' . $host) : false;
 $originScheme = is_array($originParts) ? ($originParts['scheme'] ?? '') : '';

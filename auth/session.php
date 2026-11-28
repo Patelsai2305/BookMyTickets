@@ -21,9 +21,7 @@ function bmtRequestHasSameOrigin(): bool
         return false;
     }
 
-    $requestScheme = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off'
-        ? 'https'
-        : 'http';
+    $requestScheme = bmtRequestScheme();
     $originParts = parse_url($origin);
     $requestParts = parse_url($requestScheme . '://' . $requestHost);
     if (!is_array($originParts) || !is_array($requestParts)) {
